@@ -109,6 +109,7 @@
     vocabProgressExpanded: false,
     selectedVocabAsgFilter: '',
     selectedPracticeExId: (state.practiceExercises && state.practiceExercises[0]) ? state.practiceExercises[0].exercise_id : 'EX_HSK1_BAI_1',
+    lastRenderedPracticeExId: null,
     activeGradingSubId: null,
     practiceCurrentView: 'builder',
     practiceProgressClass: 'all',
@@ -434,6 +435,9 @@
       mergeResolvedMediaUrlsIntoLiveExercise(stillExists, snapshot);
       if (res.practiceExercise) {
         mergeResolvedMediaUrlsIntoLiveExercise(stillExists, res.practiceExercise);
+        if (res.practiceExercise.updated_at) {
+          stillExists.created_at = res.practiceExercise.updated_at;
+        }
       }
       if (window.StudySnapStore.syncLinkedPracticeAssignments) {
         window.StudySnapStore.syncLinkedPracticeAssignments(state, stillExists);
@@ -530,6 +534,29 @@
     updatePracticeDraftStatusUi(getActivePracticeExercise());
   }
 
+  function parseViDateTimeToMs(str) {
+    const clean = String(str || '').trim();
+    if (!clean) return 0;
+    const mFull = clean.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s+(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (mFull) {
+      const hh = String(mFull[1]).padStart(2, '0');
+      const mm = String(mFull[2]).padStart(2, '0');
+      const ss = String(mFull[3] || '00').padStart(2, '0');
+      const dd = String(mFull[4]).padStart(2, '0');
+      const mo = String(mFull[5]).padStart(2, '0');
+      const t = Date.parse(mFull[6] + '-' + mo + '-' + dd + 'T' + hh + ':' + mm + ':' + ss + '+07:00');
+      return Number.isFinite(t) ? t : 0;
+    }
+    const mDate = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (mDate) {
+      const dd = String(mDate[1]).padStart(2, '0');
+      const mo = String(mDate[2]).padStart(2, '0');
+      const t = Date.parse(mDate[3] + '-' + mo + '-' + dd + 'T00:00:00+07:00');
+      return Number.isFinite(t) ? t : 0;
+    }
+    return 0;
+  }
+
   async function restorePendingPracticeBackupsOnStartup() {
     const backupMap = loadPracticeBackupMap();
     const keys = Object.keys(backupMap).filter(function (id) {
@@ -543,11 +570,23 @@
 
     if (!Array.isArray(state.practiceExercises)) state.practiceExercises = [];
     const hydratedIds = [];
+    const syncKeys = [];
     let newestId = '';
     let newestTime = 0;
 
     keys.forEach(function (exId) {
       const rec = backupMap[exId];
+      const existingIdx = state.practiceExercises.findIndex(function (e) {
+        return e && e.exercise_id === exId;
+      });
+      if (existingIdx >= 0) {
+        const serverMs = parseViDateTimeToMs(state.practiceExercises[existingIdx].created_at);
+        const backupMs = Number(rec.savedAt) || 0;
+        if (serverMs > 0 && backupMs > 0 && serverMs - backupMs > 5 * 60 * 1000) {
+          clearPracticeBackupFromLocal(exId);
+          return;
+        }
+      }
       const draftEx = JSON.parse(JSON.stringify(rec.exercise));
       if (window.StudySnapPracticeAudioBackup && Array.isArray(draftEx.sections)) {
         draftEx.sections.forEach(function (sec) {
@@ -573,9 +612,6 @@
         });
       }
 
-      const existingIdx = state.practiceExercises.findIndex(function (e) {
-        return e && e.exercise_id === exId;
-      });
       if (existingIdx >= 0) {
         state.practiceExercises[existingIdx] = draftEx;
       } else {
@@ -585,20 +621,28 @@
       ui.practiceDirtyMap[exId] = true;
       practiceRevisionMap[exId] = (practiceRevisionMap[exId] || 0) + 1;
       hydratedIds.push(draftEx.title || exId);
+      syncKeys.push(exId);
       if ((Number(rec.savedAt) || 0) > newestTime) {
         newestTime = Number(rec.savedAt) || 0;
         newestId = exId;
       }
     });
 
+    if (syncKeys.length === 0) return false;
     if (newestId) {
       ui.selectedPracticeExId = newestId;
     }
     window.StudySnapStore.saveState(state);
-    renderTeacherPracticeTab();
+    try {
+      renderTeacherPracticeTab();
+    } catch (renderErr) {
+      if (typeof console !== 'undefined' && console.error) {
+        console.error('renderTeacherPracticeTab after backup restore failed:', renderErr);
+      }
+    }
     showToast('Đã khôi phục bản nháp chưa lưu của "' + hydratedIds[0] + '" và đang tự động đồng bộ...');
 
-    keys.forEach(function (exId) {
+    syncKeys.forEach(function (exId) {
       runPracticeAutoSave(exId);
     });
     return true;
@@ -3269,6 +3313,15 @@
   // =========================================================================
   // TAB 1: QUẢN LÝ BÀI LUYỆN TẬP CUỐI BUỔI (FORM BUILDER)
   // =========================================================================
+  function flushDirtyPracticeBeforeSwitch(prevEx) {
+    if (!prevEx || !isPracticeExerciseDirty(prevEx.exercise_id)) return;
+    if (typeof collectExerciseFromDom === 'function') {
+      collectExerciseFromDom();
+    }
+    persistPracticeBackupToLocal(prevEx);
+    runPracticeAutoSave(prevEx.exercise_id);
+  }
+
   function getActivePracticeExercise() {
     if (!Array.isArray(state.practiceExercises) || state.practiceExercises.length === 0) {
       ui.selectedPracticeExId = null;
@@ -3645,6 +3698,17 @@
   function collectExerciseFromDom() {
     const ex = getActivePracticeExercise();
     if (!ex) return;
+
+    const metaFormEl = document.getElementById('teacher-exercise-meta-form');
+    const renderedFormExId = metaFormEl ? String(metaFormEl.getAttribute('data-rendered-ex-id') || '').trim() : '';
+    const builderListEl = document.getElementById('teacher-builder-sections-list');
+    const renderedListExId = builderListEl ? String(builderListEl.getAttribute('data-rendered-ex-id') || '').trim() : '';
+    if (
+      (renderedFormExId && renderedFormExId !== ex.exercise_id) ||
+      (renderedListExId && renderedListExId !== ex.exercise_id)
+    ) {
+      return;
+    }
 
     function normalizeCollectedOptions(rawOpts, rawCorrectIdx) {
       const cleaned = (rawOpts || []).slice();
@@ -4158,12 +4222,16 @@
     if (titleInput) titleInput.disabled = !ex;
     if (tagInput) tagInput.disabled = !ex;
 
+    const metaForm = document.getElementById('teacher-exercise-meta-form');
+
     if (!ex) {
+      ui.lastRenderedPracticeExId = null;
+      if (metaForm) metaForm.removeAttribute('data-rendered-ex-id');
       if (selectEl) {
         selectEl.innerHTML = '<option value="">Chưa có bài luyện tập nào</option>';
       }
-      if (titleInput && document.activeElement !== titleInput) titleInput.value = '';
-      if (tagInput && document.activeElement !== tagInput) tagInput.value = 'Bài 1';
+      if (titleInput) titleInput.value = '';
+      if (tagInput) tagInput.value = 'Bài 1';
       if (threshGoodInput) threshGoodInput.value = 25;
       if (threshVeryGoodInput) threshVeryGoodInput.value = 31;
       if (maxScoreBadge) maxScoreBadge.textContent = 'Tổng 0 điểm';
@@ -4174,6 +4242,7 @@
 
       const listEl = document.getElementById('teacher-builder-sections-list');
       if (listEl) {
+        listEl.removeAttribute('data-rendered-ex-id');
         listEl.innerHTML =
           '<div style="padding:36px 24px;text-align:center;background:var(--white);border:1.5px dashed var(--pink-md);border-radius:var(--radius-xl);margin:16px 0;">' +
           '<div style="display:inline-flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:16px;background:var(--pink-lt);color:var(--ink);margin-bottom:12px;">' +
@@ -4276,13 +4345,23 @@
           );
         })
         .join('');
+      selectEl.value = ex.exercise_id;
     }
 
-    // Populate Exercise Meta Form
-    if (titleInput && document.activeElement !== titleInput) {
+    const isSwitchingExercise = ui.lastRenderedPracticeExId !== ex.exercise_id;
+    ui.lastRenderedPracticeExId = ex.exercise_id;
+    if (isSwitchingExercise) {
+      clearTimeout(practiceLocalBackupTimer);
+    }
+    if (metaForm) {
+      metaForm.setAttribute('data-rendered-ex-id', ex.exercise_id);
+    }
+
+    // Populate Exercise Meta Form (always refresh on exercise switch even if an input still had focus)
+    if (titleInput && (isSwitchingExercise || document.activeElement !== titleInput)) {
       titleInput.value = ex.title || '';
     }
-    if (tagInput && document.activeElement !== tagInput) {
+    if (tagInput && (isSwitchingExercise || document.activeElement !== tagInput)) {
       tagInput.value = ex.lesson_tag || '';
     }
     if (threshGoodInput) threshGoodInput.value = (ex.thresholds && ex.thresholds.good) || 25;
@@ -4315,6 +4394,7 @@
   function renderBuilderSectionsList(ex) {
     const listEl = document.getElementById('teacher-builder-sections-list');
     if (!listEl) return;
+    listEl.setAttribute('data-rendered-ex-id', ex && ex.exercise_id ? ex.exercise_id : '');
 
     if (!ex.sections || ex.sections.length === 0) {
       listEl.innerHTML =
@@ -4400,7 +4480,16 @@
           '</div>' +
           '</div>' +
           '<div class="gform-section-card-body">' +
-          renderTypeSpecificEditorHtml(sec) +
+          (function () {
+            try {
+              return renderTypeSpecificEditorHtml(sec, ex);
+            } catch (secErr) {
+              if (typeof console !== 'undefined' && console.error) {
+                console.error('renderTypeSpecificEditorHtml error:', sec && sec.section_id, secErr);
+              }
+              return '<div style="padding:12px;border-radius:var(--radius-md);background:var(--color-destructive-bg);border:1px solid var(--color-destructive-border);color:var(--color-destructive-text);font-size:0.875rem;">Không thể hiển thị phần câu hỏi này (' + escapeHtml((sec && sec.section_id) || '') + '). Vui lòng kiểm tra lại dữ liệu phần này.</div>';
+            }
+          })() +
           '</div>' +
           '</div>'
         );
@@ -4454,7 +4543,8 @@
     );
   }
 
-  function renderTypeSpecificEditorHtml(sec) {
+  function renderTypeSpecificEditorHtml(sec, ex) {
+    const ownerEx = ex || getActivePracticeExercise();
     if (sec.type === 'matching') {
       const leftItems = (sec.data && sec.data.left) || [];
       const rightItems = (sec.data && sec.data.right) || [];
@@ -5106,7 +5196,7 @@
             ? '<div class="listening-question-audio-box">' +
                 '<div style="font-size:0.8125rem;font-weight:700;color:var(--color-primary-deep);">File nghe riêng cho Câu ' + (idx + 1) + '</div>' +
                 renderListeningAudioEditorHtml({
-                  exerciseId: ex.exercise_id,
+                  exerciseId: ownerEx ? ownerEx.exercise_id : '',
                   targetKey: sec.section_id + ':' + item.id,
                   playerId: 'ls-builder-' + sec.section_id + '-' + item.id,
                   audioLabel: item.audio_label || '',
@@ -5186,7 +5276,7 @@
         (renderBuilderSectionMediaHtml(sec, false)) +
         (listeningMode === 'shared'
           ? renderListeningAudioEditorHtml({
-              exerciseId: ex.exercise_id,
+              exerciseId: ownerEx ? ownerEx.exercise_id : '',
               targetKey: sec.section_id,
               playerId: 'ls-builder-' + sec.section_id,
               audioLabel: data.audio_label || '',
@@ -7437,12 +7527,7 @@
     const selectEl = document.getElementById('teacher-practice-select');
     if (selectEl) {
       selectEl.addEventListener('change', function () {
-        const prevEx = getActivePracticeExercise();
-        if (prevEx && isPracticeExerciseDirty(prevEx.exercise_id)) {
-          collectExerciseFromDom();
-          persistPracticeBackupToLocal(prevEx);
-          runPracticeAutoSave(prevEx.exercise_id);
-        }
+        flushDirtyPracticeBeforeSwitch(getActivePracticeExercise());
         ui.selectedPracticeExId = selectEl.value;
         renderTeacherPracticeTab();
       });
@@ -7955,6 +8040,7 @@
         if (!jumpBtn) return;
         const exId = jumpBtn.getAttribute('data-jump-practice-ex');
         if (!exId) return;
+        flushDirtyPracticeBeforeSwitch(getActivePracticeExercise());
         ui.selectedPracticeExId = exId;
         switchPracticeSubView('submissions');
         renderTeacherPracticeTab();
@@ -8167,12 +8253,7 @@
 
   function switchTeacherTab(tabId) {
     if (ui.activeTab === 'practice' && tabId !== 'practice') {
-      const prevEx = getActivePracticeExercise();
-      if (prevEx && isPracticeExerciseDirty(prevEx.exercise_id)) {
-        collectExerciseFromDom();
-        persistPracticeBackupToLocal(prevEx);
-        runPracticeAutoSave(prevEx.exercise_id);
-      }
+      flushDirtyPracticeBeforeSwitch(getActivePracticeExercise());
     }
     ui.activeTab = tabId;
     document.querySelectorAll('[data-teacher-tab]').forEach(function (b) {
@@ -12696,6 +12777,9 @@
       const editPracticeBtn = ev.target.closest('#btn-synced-edit-practice');
       if (editPracticeBtn) {
         const exId = editPracticeBtn.getAttribute('data-ex-id');
+        if (ui.activeTab === 'practice') {
+          flushDirtyPracticeBeforeSwitch(getActivePracticeExercise());
+        }
         ui.selectedPracticeExId = exId;
         switchTeacherTab('practice');
         renderTeacherPracticeTab();
