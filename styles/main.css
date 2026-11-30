@@ -7059,12 +7059,292 @@ body.ss-sync-locked .ss-api-status-chip {
   }
 }
 
+/* ====================================================================
+   KHO LƯU TRỮ AN TOÀN 30 NGÀY (RECYCLE BIN)
+   ==================================================================== */
+.recycle-bin-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.recycle-bin-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background-color: var(--color-primary-text-contrast);
+  color: var(--color-on-primary);
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.recycle-modal-header {
+  margin-bottom: 14px;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.recycle-modal-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.875rem;
+  color: var(--color-muted-foreground);
+  line-height: 1.5;
+}
+
+.recycle-modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.recycle-bin-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--color-border-neutral);
+}
+
+.recycle-filter-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.recycle-filter-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--color-border-neutral);
+  background-color: var(--color-surface);
+  color: var(--color-foreground);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.recycle-filter-pill:hover {
+  border-color: var(--color-border-strong);
+  background-color: var(--color-surface-soft);
+}
+
+.recycle-filter-pill.is-active {
+  background-color: var(--color-primary-light);
+  border-color: var(--color-primary);
+  color: var(--color-primary-text-contrast);
+}
+
+.recycle-search-wrap {
+  flex: 1 1 240px;
+  max-width: 340px;
+}
+
+.recycle-bin-body {
+  min-height: 220px;
+  max-height: 58vh;
+  overflow-y: auto;
+}
+
+.recycle-bin-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.recycle-item-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 10px;
+  border-bottom: 1px solid var(--color-border-neutral);
+  transition: background-color 0.14s ease;
+}
+
+.recycle-item-row:last-child {
+  border-bottom: none;
+}
+
+.recycle-item-row:hover {
+  background-color: var(--color-surface-subtle);
+}
+
+.recycle-item-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.recycle-item-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.recycle-type-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 800;
+  background-color: var(--color-surface-muted);
+  color: var(--color-foreground);
+}
+
+.recycle-type-tag.is-practice {
+  background-color: var(--color-primary-light);
+  color: var(--color-primary-text-contrast);
+}
+
+.recycle-type-tag.is-revision {
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning-text);
+}
+
+.recycle-type-tag.is-media {
+  background-color: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.recycle-type-tag.is-student,
+.recycle-type-tag.is-class {
+  background-color: var(--sky-lt);
+  color: var(--color-foreground);
+}
+
+.recycle-days-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  background-color: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.recycle-days-badge.is-expiring {
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning-text);
+}
+
+.recycle-item-title {
+  margin: 0 0 4px;
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--color-foreground);
+  word-break: break-word;
+}
+
+.recycle-item-subtitle {
+  margin: 0 0 4px;
+  font-size: 0.84rem;
+  color: var(--color-muted-foreground);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.recycle-item-meta {
+  font-size: 0.78rem;
+  color: var(--color-muted-foreground);
+}
+
+.recycle-item-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.recycle-purge-btn {
+  color: var(--color-destructive-text);
+  border-color: var(--color-destructive-border);
+}
+
+.recycle-purge-btn:hover {
+  background-color: var(--color-destructive-bg);
+  border-color: var(--color-destructive);
+}
+
+.recycle-media-toggle {
+  margin-top: 8px;
+}
+
+.recycle-media-drawer {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--color-border-neutral);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.recycle-empty-state {
+  text-align: center;
+  padding: 40px 20px;
+  color: var(--color-muted-foreground);
+}
+
+.recycle-empty-state svg {
+  color: var(--color-primary-soft);
+  margin-bottom: 10px;
+}
+
+.recycle-empty-title {
+  margin: 0 0 6px;
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--color-foreground);
+}
+
+.recycle-error-box {
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background-color: var(--color-destructive-bg);
+  color: var(--color-destructive-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 768px) {
+  .recycle-item-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .recycle-item-actions {
+    flex-direction: row;
+    justify-content: flex-end;
+  }
+  .recycle-search-wrap {
+    max-width: 100%;
+    flex-basis: 100%;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ss-image-dropzone,
   .ss-submission-img,
   .ss-image-lightbox-pic,
   .ss-image-remove-btn,
-  .teacher-voice-history-toggle {
+  .teacher-voice-history-toggle,
+  .recycle-filter-pill,
+  .recycle-item-row {
     transition: none;
   }
 }

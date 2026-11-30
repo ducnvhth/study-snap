@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://script.google.com" crossorigin>
   <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:ital,wght@0,400;0,600;0,700;0,800;0,900;1,700&family=Baloo+2:wght@700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles/main.css?v=20261128e">
+  <link rel="stylesheet" href="styles/main.css?v=20261130b">
   <script src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
@@ -80,6 +80,15 @@
 
       <div class="utility-group">
         <span class="user-profile-pill" id="teacher-profile-pill">Giáo viên</span>
+        <button type="button" class="btn btn-outline btn-sm recycle-bin-trigger" id="btn-open-recycle-bin" title="Xem và khôi phục đề bài, file ghi âm, học sinh, bài nộp đã xóa hoặc thay thế trong 30 ngày qua">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="21 8 21 21 3 21 3 8"></polyline>
+            <rect x="1" y="3" width="22" height="5" rx="1"></rect>
+            <line x1="10" y1="12" x2="14" y2="12"></line>
+          </svg>
+          <span>Kho lưu trữ 30 ngày</span>
+          <span class="recycle-bin-badge tabular-nums" id="recycle-bin-count-badge" style="display: none;">0</span>
+        </button>
         <button type="button" class="btn btn-outline btn-sm" id="btn-teacher-change-password" title="Đổi mật khẩu tài khoản Giáo viên">Đổi mật khẩu</button>
         <button type="button" class="btn btn-outline btn-sm" id="btn-teacher-logout">Đăng xuất</button>
       </div>
@@ -1950,19 +1959,18 @@
       <div id="delete-student-target-summary" class="delete-confirm-target"></div>
 
       <div class="delete-confirm-warning">
-        Thao tác này sẽ xóa vĩnh viễn tài khoản đăng nhập của học sinh cùng toàn bộ bài nộp BVN, phản hồi giọng nói và kết quả bài luyện tập cuối buổi liên quan. Không thể hoàn tác sau khi xóa.
+        Tài khoản học sinh cùng toàn bộ bài nộp BVN, file ghi âm/video và kết quả luyện tập liên quan sẽ được chuyển vào <strong>Kho lưu trữ an toàn 30 ngày</strong>. Cô có thể khôi phục lại nguyên vẹn bất kỳ lúc nào trong vòng 30 ngày.
       </div>
 
       <div class="banner-actions" style="justify-content: flex-end; gap: 10px;">
         <button type="button" class="btn btn-outline" id="btn-cancel-delete-student-modal">Hủy bỏ</button>
         <button type="button" class="btn btn-danger" id="btn-confirm-delete-student">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="3 6 5 6 21 6"></polyline>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-            <line x1="10" y1="11" x2="10" y2="17"></line>
-            <line x1="14" y1="11" x2="14" y2="17"></line>
+            <polyline points="21 8 21 21 3 21 3 8"></polyline>
+            <rect x="1" y="3" width="22" height="5" rx="1"></rect>
+            <line x1="10" y1="12" x2="14" y2="12"></line>
           </svg>
-          <span>Xóa vĩnh viễn học sinh</span>
+          <span>Chuyển vào kho 30 ngày</span>
         </button>
       </div>
     </div>
@@ -2122,17 +2130,65 @@
     </div>
   </div>
 
+  <!-- MODAL 8: KHO LƯU TRỮ AN TOÀN 30 NGÀY -->
+  <div class="modal-backdrop" id="modal-recycle-bin" role="dialog" aria-modal="true" aria-labelledby="modal-recycle-bin-title">
+    <div class="modal-dialog modal-dialog-xl">
+      <div class="panel-header recycle-modal-header">
+        <div>
+          <div class="panel-title-row">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--color-primary-text-contrast);">
+              <polyline points="21 8 21 21 3 21 3 8"></polyline>
+              <rect x="1" y="3" width="22" height="5" rx="1"></rect>
+              <line x1="10" y1="12" x2="14" y2="12"></line>
+            </svg>
+            <h2 id="modal-recycle-bin-title">Kho lưu trữ an toàn 30 ngày</h2>
+          </div>
+          <p class="recycle-modal-subtitle">Mọi đề bài, phiên bản cũ trước khi chỉnh sửa, file ghi âm, bài nộp và tài khoản đã xóa đều được giữ nguyên vẹn trong 30 ngày.</p>
+        </div>
+        <div class="recycle-modal-header-actions">
+          <button type="button" class="btn btn-outline btn-sm" id="btn-refresh-recycle-bin" title="Làm mới danh sách kho lưu trữ">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+            <span>Làm mới</span>
+          </button>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-close-recycle-bin-modal" aria-label="Đóng Kho lưu trữ">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="recycle-bin-toolbar">
+        <div class="recycle-filter-pills" id="recycle-bin-filters" role="group" aria-label="Lọc theo loại dữ liệu">
+          <button type="button" class="recycle-filter-pill is-active" data-recycle-filter="all" aria-pressed="true">Tất cả</button>
+          <button type="button" class="recycle-filter-pill" data-recycle-filter="practice" aria-pressed="false">Đề &amp; Bản sao lưu</button>
+          <button type="button" class="recycle-filter-pill" data-recycle-filter="homework" aria-pressed="false">BVN &amp; Bài nộp</button>
+          <button type="button" class="recycle-filter-pill" data-recycle-filter="media" aria-pressed="false">File ghi âm</button>
+          <button type="button" class="recycle-filter-pill" data-recycle-filter="people" aria-pressed="false">Học sinh &amp; Lớp</button>
+          <button type="button" class="recycle-filter-pill" data-recycle-filter="vocabulary" aria-pressed="false">Từ vựng</button>
+        </div>
+        <div class="recycle-search-wrap">
+          <input type="search" id="recycle-bin-search" class="form-control" placeholder="Tìm theo tên bài, tên học sinh, mã ID..." aria-label="Tìm trong Kho lưu trữ">
+        </div>
+      </div>
+
+      <div id="recycle-bin-body" class="recycle-bin-body"></div>
+    </div>
+  </div>
+
   <div class="toast-banner" id="toast-banner" role="status" aria-live="polite">
     <span id="toast-message">Đã lưu thay đổi!</span>
   </div>
 
   <script src="js/vocab_data.js?v=20261114h"></script>
   <script src="js/vocab_suite.js?v=20261116f"></script>
-  <script src="js/data.js?v=20261128e"></script>
+  <script src="js/data.js?v=20261130b"></script>
   <script src="js/auth.js?v=20261128e"></script>
   <script src="js/audio.js?v=20261128e"></script>
   <script src="js/google_form_import.js?v=20261116w"></script>
   <script src="js/pptx_import.js?v=20261116x"></script>
-  <script src="js/teacher.js?v=20261130a"></script>
+  <script src="js/teacher.js?v=20261130b"></script>
 </body>
 </html>

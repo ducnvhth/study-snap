@@ -1219,11 +1219,11 @@
             const asgId = btn.getAttribute('data-delete-asg-item');
             const targetAsg = state.assignments.find(function (a) { return a.assignment_id === asgId; });
             const title = targetAsg ? targetAsg.title : asgId;
-            if (!confirm('Bạn có chắc chắn muốn xóa BVN "' + title + '" không?')) return;
-            await runWithLoading(btn, 'Đang xóa...', async function () {
+            if (!confirm('Chuyển BVN "' + title + '" (cùng các bài nộp liên quan) vào Kho lưu trữ 30 ngày?\n\nCô có thể khôi phục lại bất kỳ lúc nào trong vòng 30 ngày.')) return;
+            await runWithLoading(btn, 'Đang lưu trữ...', async function () {
               await window.StudySnapStore.deleteAssignment(state, asgId);
             });
-            showToast('Đã xóa BVN!');
+            showToast('Đã chuyển BVN vào Kho lưu trữ 30 ngày!');
             renderAll();
           });
         });
@@ -3193,11 +3193,11 @@
       onDeleteVocab: async function (vocabId, triggerBtn) {
         const target = (state.vocabulary || []).find(function (v) { return String(v.vocab_id) === String(vocabId); });
         if (!target) return;
-        await runWithLoading(triggerBtn, 'Đang xóa...', async function () {
+        await runWithLoading(triggerBtn, 'Đang lưu trữ...', async function () {
           await window.StudySnapStore.deleteVocabulary(state, { vocab_id: vocabId });
         });
         renderAll();
-        showToast('Đã xóa từ "' + target.word + '" khỏi ' + (target.lesson_title || target.lesson_id) + '.');
+        showToast('Đã chuyển từ "' + target.word + '" vào Kho lưu trữ 30 ngày.');
       },
       onSourceChange: function (snap) {
         if (snap && snap.sourceKey) ui.selectedLesson = snap.sourceKey;
@@ -7913,13 +7913,13 @@
         if (!ex) return;
         if (
           window.confirm(
-            'Cô có chắc muốn xóa vĩnh viễn bài tập "' +
+            'Chuyển bài tập "' +
               ex.title +
-              '" không? Toàn bộ câu hỏi và bài nộp sẽ bị xóa.'
+              '" vào Kho lưu trữ an toàn 30 ngày?\n\nToàn bộ câu hỏi, file nghe và bài nộp học sinh sẽ được lưu trữ 30 ngày để cô khôi phục bất kỳ lúc nào.'
           )
         ) {
           cancelPracticeAutoSaveTimer(ex.exercise_id);
-          await runWithLoading(btnDeleteEx, 'Đang xóa...', async function () {
+          await runWithLoading(btnDeleteEx, 'Đang lưu trữ...', async function () {
             await window.StudySnapStore.deletePracticeExercise(state, ex.exercise_id);
           });
           delete practiceAutoSaveState.statusByExId[ex.exercise_id];
@@ -7929,7 +7929,7 @@
               ? state.practiceExercises[0].exercise_id
               : null;
           renderAll();
-          showToast('Đã xóa bài tập!');
+          showToast('Đã chuyển bài tập vào Kho lưu trữ 30 ngày!');
         }
       });
     }
@@ -8384,6 +8384,330 @@
       });
     }
 
+    // Kho lưu trữ an toàn 30 ngày (Recycle Bin)
+    const recycleUi = {
+      filter: 'all',
+      search: '',
+      loading: false,
+      error: '',
+      items: [],
+      expandedMediaIds: new Set()
+    };
+    const btnOpenRecycleBin = document.getElementById('btn-open-recycle-bin');
+    const modalRecycleBin = document.getElementById('modal-recycle-bin');
+    const btnCloseRecycleBin = document.getElementById('btn-close-recycle-bin-modal');
+    const btnRefreshRecycleBin = document.getElementById('btn-refresh-recycle-bin');
+    const recycleSearchInp = document.getElementById('recycle-bin-search');
+    const recycleFiltersEl = document.getElementById('recycle-bin-filters');
+    const recycleBodyEl = document.getElementById('recycle-bin-body');
+
+    function getRecycleTypeMeta(entityType) {
+      if (entityType === 'practice_exercise') return { label: 'Đề luyện tập', badgeClass: 'is-practice', category: 'practice' };
+      if (entityType === 'practice_revision') return { label: 'Bản lưu trước sửa', badgeClass: 'is-revision', category: 'practice' };
+      if (entityType === 'assignment') return { label: 'BVN & Bài nộp', badgeClass: '', category: 'homework' };
+      if (entityType === 'media') return { label: 'File Voice/Media', badgeClass: 'is-media', category: 'media' };
+      if (entityType === 'student') return { label: 'Tài khoản học sinh', badgeClass: 'is-student', category: 'people' };
+      if (entityType === 'class') return { label: 'Lớp học', badgeClass: 'is-class', category: 'people' };
+      if (entityType === 'vocabulary') return { label: 'Từ vựng', badgeClass: '', category: 'vocabulary' };
+      return { label: 'Dữ liệu khác', badgeClass: '', category: 'all' };
+    }
+
+    function matchesRecycleFilter(item) {
+      if (!item) return false;
+      const meta = getRecycleTypeMeta(item.entity_type);
+      const hasMedia = Array.isArray(item.media_previews) && item.media_previews.length > 0;
+      if (recycleUi.filter === 'media') {
+        if (meta.category !== 'media' && !hasMedia) return false;
+      } else if (recycleUi.filter !== 'all' && meta.category !== recycleUi.filter) {
+        return false;
+      }
+      const q = String(recycleUi.search || '').trim().toLowerCase();
+      if (!q) return true;
+      const haystack = [item.title, item.subtitle, item.entity_id, item.deleted_by, item.deleted_at, meta.label]
+        .join(' ')
+        .toLowerCase();
+      return haystack.indexOf(q) >= 0;
+    }
+
+    function renderRecycleBinBody() {
+      if (!recycleBodyEl) return;
+      if (recycleUi.loading) {
+        recycleBodyEl.innerHTML =
+          '<div class="recycle-empty-state">' +
+            '<span class="ss-spinner" aria-hidden="true"></span>' +
+            '<p class="recycle-empty-title" style="margin-top: 10px;">Đang tải dữ liệu Kho lưu trữ 30 ngày...</p>' +
+          '</div>';
+        return;
+      }
+      if (recycleUi.error) {
+        recycleBodyEl.innerHTML =
+          '<div class="recycle-error-box" role="alert">' +
+            '<span>' + escapeHtml(recycleUi.error) + '</span>' +
+            '<button type="button" class="btn btn-outline btn-sm" id="btn-retry-recycle-bin">Thử lại</button>' +
+          '</div>';
+        const retryBtn = document.getElementById('btn-retry-recycle-bin');
+        if (retryBtn) {
+          retryBtn.addEventListener('click', function () {
+            loadRecycleBinData();
+          });
+        }
+        return;
+      }
+
+      const filtered = (recycleUi.items || []).filter(matchesRecycleFilter);
+      if (filtered.length === 0) {
+        const isUnfilteredEmpty = !recycleUi.items || recycleUi.items.length === 0;
+        recycleBodyEl.innerHTML =
+          '<div class="recycle-empty-state">' +
+            '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+              '<polyline points="21 8 21 21 3 21 3 8"></polyline>' +
+              '<rect x="1" y="3" width="22" height="5" rx="1"></rect>' +
+              '<line x1="10" y1="12" x2="14" y2="12"></line>' +
+            '</svg>' +
+            '<p class="recycle-empty-title">' +
+              (isUnfilteredEmpty ? 'Kho lưu trữ 30 ngày hiện đang trống' : 'Không tìm thấy mục phù hợp với bộ lọc') +
+            '</p>' +
+            '<p class="recycle-item-subtitle">' +
+              (isUnfilteredEmpty
+                ? 'Khi xóa đề bài, học sinh, BVN hoặc thay file ghi âm mới, bản cũ sẽ tự động xuất hiện tại đây trong 30 ngày.'
+                : 'Hãy xóa từ khóa tìm kiếm hoặc chọn bộ lọc "Tất cả" để xem đầy đủ danh sách.') +
+            '</p>' +
+          '</div>';
+        return;
+      }
+
+      recycleBodyEl.innerHTML =
+        '<div class="recycle-bin-list">' +
+        filtered.map(function (item) {
+          const meta = getRecycleTypeMeta(item.entity_type);
+          const daysLeft = Math.max(0, Number(item.days_left || 0));
+          const daysClass = daysLeft <= 3 ? ' is-expiring' : '';
+          const previews = Array.isArray(item.media_previews) ? item.media_previews : [];
+          const isExpanded = recycleUi.expandedMediaIds.has(item.archive_id);
+
+          let mediaHtml = '';
+          if (previews.length > 0) {
+            mediaHtml +=
+              '<div class="recycle-media-toggle">' +
+                '<button type="button" class="btn btn-outline btn-sm" data-recycle-preview-toggle="' + escapeHtml(item.archive_id) + '">' +
+                  (isExpanded ? 'Thu gọn tệp đính kèm' : 'Nghe / xem tệp đính kèm (' + previews.length + ')') +
+                '</button>' +
+              '</div>';
+            if (isExpanded) {
+              mediaHtml += '<div class="recycle-media-drawer">';
+              previews.forEach(function (mp) {
+                if (!mp || !mp.url) return;
+                if (mp.kind === 'video') {
+                  mediaHtml += window.StudySnapAudio.renderVideoPlayer({
+                    url: mp.url,
+                    label: mp.label || 'Video lưu trữ',
+                    compact: true
+                  });
+                } else if (mp.kind === 'image') {
+                  mediaHtml += window.StudySnapAudio.renderImageViewer({
+                    url: mp.url,
+                    label: mp.label || 'Ảnh lưu trữ',
+                    compact: false
+                  });
+                } else {
+                  mediaHtml += window.StudySnapAudio.renderVoicePlayer({
+                    url: mp.url,
+                    label: mp.label || 'Audio lưu trữ',
+                    requireRealAudio: true,
+                    showSpeedToggle: true
+                  });
+                }
+              });
+              mediaHtml += '</div>';
+            }
+          }
+
+          return (
+            '<div class="recycle-item-row" data-recycle-id="' + escapeHtml(item.archive_id) + '">' +
+              '<div class="recycle-item-main">' +
+                '<div class="recycle-item-badges">' +
+                  '<span class="recycle-type-tag ' + meta.badgeClass + '">' + escapeHtml(meta.label) + '</span>' +
+                  '<span class="recycle-days-badge tabular-nums' + daysClass + '">Còn ' + daysLeft + ' ngày</span>' +
+                '</div>' +
+                '<h3 class="recycle-item-title">' + escapeHtml(item.title || item.entity_id || 'Mục đã lưu trữ') + '</h3>' +
+                (item.subtitle ? '<p class="recycle-item-subtitle">' + escapeHtml(item.subtitle) + '</p>' : '') +
+                '<div class="recycle-item-meta tabular-nums">' +
+                  'Lưu lúc: ' + escapeHtml(item.deleted_at || '—') +
+                  (item.deleted_by ? ' • Người thao tác: ' + escapeHtml(item.deleted_by) : '') +
+                  (item.entity_id ? ' • Mã: ' + escapeHtml(item.entity_id) : '') +
+                '</div>' +
+                mediaHtml +
+              '</div>' +
+              '<div class="recycle-item-actions">' +
+                '<button type="button" class="btn btn-primary btn-sm" data-recycle-restore="' + escapeHtml(item.archive_id) + '">Khôi phục lại</button>' +
+                '<button type="button" class="btn btn-outline btn-sm recycle-purge-btn" data-recycle-purge="' + escapeHtml(item.archive_id) + '">Xóa vĩnh viễn</button>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join('') +
+        '</div>';
+
+      if (window.StudySnapAudio) {
+        if (typeof window.StudySnapAudio.hydrateVideoPlayers === 'function') {
+          window.StudySnapAudio.hydrateVideoPlayers(recycleBodyEl);
+        }
+        if (typeof window.StudySnapAudio.hydrateImageViewers === 'function') {
+          window.StudySnapAudio.hydrateImageViewers(recycleBodyEl);
+        }
+      }
+    }
+
+    async function loadRecycleBinData() {
+      if (!window.StudySnapStore || typeof window.StudySnapStore.fetchRecycleBin !== 'function') return;
+      recycleUi.loading = true;
+      recycleUi.error = '';
+      renderRecycleBinBody();
+      const res = await window.StudySnapStore.fetchRecycleBin(state);
+      recycleUi.loading = false;
+      if (!res || !res.ok) {
+        recycleUi.error = (res && res.error) || 'Không thể tải danh sách Kho lưu trữ 30 ngày.';
+        recycleUi.items = [];
+        renderRecycleBinBody();
+        return;
+      }
+      recycleUi.items = Array.isArray(res.items) ? res.items : [];
+      renderRecycleBinBadge();
+      renderRecycleBinBody();
+    }
+
+    function setRecycleBinModalOpen(open) {
+      if (!modalRecycleBin) return;
+      modalRecycleBin.classList.toggle('is-open', Boolean(open));
+      modalRecycleBin.classList.toggle('is-visible', Boolean(open));
+      if (open) {
+        recycleUi.expandedMediaIds.clear();
+        loadRecycleBinData();
+      } else if (window.StudySnapAudio && typeof window.StudySnapAudio.pauseAll === 'function') {
+        window.StudySnapAudio.pauseAll();
+      }
+    }
+
+    if (btnOpenRecycleBin && modalRecycleBin) {
+      btnOpenRecycleBin.addEventListener('click', function () {
+        setRecycleBinModalOpen(true);
+      });
+    }
+    if (btnCloseRecycleBin) {
+      btnCloseRecycleBin.addEventListener('click', function () {
+        setRecycleBinModalOpen(false);
+      });
+    }
+    if (modalRecycleBin) {
+      modalRecycleBin.addEventListener('click', function (ev) {
+        if (ev.target === modalRecycleBin) {
+          setRecycleBinModalOpen(false);
+        }
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && modalRecycleBin.classList.contains('is-open')) {
+          setRecycleBinModalOpen(false);
+        }
+      });
+    }
+    if (btnRefreshRecycleBin) {
+      btnRefreshRecycleBin.addEventListener('click', function () {
+        loadRecycleBinData();
+      });
+    }
+    if (recycleSearchInp) {
+      recycleSearchInp.addEventListener('input', function () {
+        recycleUi.search = recycleSearchInp.value || '';
+        renderRecycleBinBody();
+      });
+    }
+    if (recycleFiltersEl) {
+      recycleFiltersEl.addEventListener('click', function (ev) {
+        const pill = ev.target.closest('[data-recycle-filter]');
+        if (!pill) return;
+        recycleUi.filter = pill.getAttribute('data-recycle-filter') || 'all';
+        recycleFiltersEl.querySelectorAll('[data-recycle-filter]').forEach(function (btn) {
+          const active = btn === pill;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        renderRecycleBinBody();
+      });
+    }
+    if (recycleBodyEl) {
+      recycleBodyEl.addEventListener('click', async function (ev) {
+        const toggleBtn = ev.target.closest('[data-recycle-preview-toggle]');
+        if (toggleBtn) {
+          const arcId = toggleBtn.getAttribute('data-recycle-preview-toggle');
+          if (arcId) {
+            if (recycleUi.expandedMediaIds.has(arcId)) {
+              recycleUi.expandedMediaIds.delete(arcId);
+              if (window.StudySnapAudio && typeof window.StudySnapAudio.pauseAll === 'function') {
+                window.StudySnapAudio.pauseAll();
+              }
+            } else {
+              recycleUi.expandedMediaIds.add(arcId);
+            }
+            renderRecycleBinBody();
+          }
+          return;
+        }
+
+        const restoreBtn = ev.target.closest('[data-recycle-restore]');
+        if (restoreBtn) {
+          const arcId = restoreBtn.getAttribute('data-recycle-restore');
+          const targetItem = (recycleUi.items || []).find(function (it) { return it.archive_id === arcId; });
+          if (!arcId) return;
+          if (window.StudySnapAudio && typeof window.StudySnapAudio.pauseAll === 'function') {
+            window.StudySnapAudio.pauseAll();
+          }
+          const out = await runWithLoading(restoreBtn, 'Đang khôi phục...', async function () {
+            return await window.StudySnapStore.restoreFromRecycleBin(state, arcId);
+          });
+          if (!out || !out.ok) {
+            alert((out && out.error) || 'Không thể khôi phục mục này. Vui lòng thử lại.');
+            if (out && Array.isArray(out.expiredMediaUrls) && out.expiredMediaUrls.length > 0) {
+              await loadRecycleBinData();
+            }
+            return;
+          }
+          showToast('Đã khôi phục "' + ((targetItem && targetItem.title) || 'dữ liệu') + '" thành công!');
+          renderAll();
+          await loadRecycleBinData();
+          return;
+        }
+
+        const purgeBtn = ev.target.closest('[data-recycle-purge]');
+        if (purgeBtn) {
+          const arcId = purgeBtn.getAttribute('data-recycle-purge');
+          const targetItem = (recycleUi.items || []).find(function (it) { return it.archive_id === arcId; });
+          if (!arcId) return;
+          const label = (targetItem && targetItem.title) || arcId;
+          if (
+            !window.confirm(
+              'Cô có chắc muốn XÓA VĨNH VIỄN "' +
+                label +
+                '" khỏi Kho lưu trữ?\n\nDữ liệu và các tệp ghi âm/media liên quan (nếu không còn nơi nào dùng) sẽ bị xóa hoàn toàn và KHÔNG thể khôi phục.'
+            )
+          ) {
+            return;
+          }
+          if (window.StudySnapAudio && typeof window.StudySnapAudio.pauseAll === 'function') {
+            window.StudySnapAudio.pauseAll();
+          }
+          const out = await runWithLoading(purgeBtn, 'Đang xóa vĩnh viễn...', async function () {
+            return await window.StudySnapStore.purgeRecycleBinItem(state, arcId);
+          });
+          if (!out || !out.ok) {
+            alert((out && out.error) || 'Không thể xóa vĩnh viễn mục này. Vui lòng thử lại.');
+            return;
+          }
+          showToast('Đã xóa vĩnh viễn "' + label + '".');
+          renderAll();
+          await loadRecycleBinData();
+        }
+      });
+    }
+
     // Bộ lọc chọn Lớp học ở Tab 2
     const classFilter = document.getElementById('teacher-class-filter');
     if (classFilter) {
@@ -8422,15 +8746,15 @@
           return;
         }
         const confirmDelete = window.confirm(
-          'Bạn có chắc chắn muốn xóa BVN "' + asgToDelete.title + '" không?\n\n' +
-          'Lưu ý: Toàn bộ dữ liệu bài nộp của học sinh đối với BVN này sẽ được gỡ bỏ khỏi hệ thống.'
+          'Chuyển BVN "' + asgToDelete.title + '" vào Kho lưu trữ 30 ngày?\n\n' +
+          'Bài nộp và file ghi âm/video của học sinh vẫn được lưu an toàn trong Kho lưu trữ 30 ngày để cô khôi phục lại khi cần.'
         );
         if (!confirmDelete) return;
 
-        await runWithLoading(btnDeleteAsg, 'Đang xóa...', async function () {
+        await runWithLoading(btnDeleteAsg, 'Đang lưu trữ...', async function () {
           await window.StudySnapStore.deleteAssignment(state, asgToDelete.assignment_id);
         });
-        showToast('Đã xóa BVN "' + asgToDelete.title + '"!');
+        showToast('Đã chuyển BVN "' + asgToDelete.title + '" vào Kho lưu trữ 30 ngày!');
         const remaining = getFilteredAssignments();
         ui.gradingAssignmentId = remaining[0] ? remaining[0].assignment_id : '';
         renderAll();
@@ -12406,7 +12730,7 @@
         visibleStudentPasswordIds.delete(targetStudent.student_id);
         closeDeleteStudentModal(true);
         renderAll();
-        showToast('Đã xóa học sinh ' + targetStudent.full_name + ' (' + targetStudent.student_id + ') khỏi hệ thống!');
+        showToast('Đã chuyển học sinh ' + targetStudent.full_name + ' (' + targetStudent.student_id + ') vào Kho lưu trữ 30 ngày!');
       });
     }
 
@@ -12674,7 +12998,7 @@
         if (studentsInClass.length > 0) {
           const confirmDel = window.confirm(
             'Lớp "' + clsName + '" hiện đang có ' + studentsInClass.length + ' học sinh!\n\n' +
-            'Bạn có chắc chắn muốn xóa lớp này? (Các học sinh trong lớp sẽ được chuyển thành "Chưa xếp lớp")'
+            'Chuyển lớp này vào Kho lưu trữ 30 ngày? (Các học sinh tạm thời chuyển thành "Chưa xếp lớp" và sẽ tự động trở lại lớp nếu cô khôi phục trong 30 ngày)'
           );
           if (!confirmDel) return;
           studentsInClass.forEach(function (s) { s.class_name = 'Chưa xếp lớp'; });
@@ -12683,7 +13007,7 @@
           return c.class_name.trim().toLowerCase() !== clsName.trim().toLowerCase();
         });
         window.StudySnapStore.saveState(state);
-        await runWithLoading(deleteClassBtn, 'Đang xóa lớp...', async function () {
+        await runWithLoading(deleteClassBtn, 'Đang lưu trữ lớp...', async function () {
           await window.StudySnapStore.syncPostToGas(state, {
             action: 'deleteClass',
             class_name: clsName
@@ -12691,7 +13015,7 @@
         });
         if (ui.studentAccountsClassFilter === clsName) ui.studentAccountsClassFilter = 'all';
         renderAll();
-        showToast('Đã xóa lớp học "' + clsName + '"!');
+        showToast('Đã chuyển lớp học "' + clsName + '" vào Kho lưu trữ 30 ngày!');
         return;
       }
 
@@ -12957,8 +13281,17 @@
     });
   }
 
+  function renderRecycleBinBadge() {
+    const badgeEl = document.getElementById('recycle-bin-count-badge');
+    if (!badgeEl) return;
+    const count = Math.max(0, Number(state && state.recycleBinCount ? state.recycleBinCount : 0) || 0);
+    badgeEl.textContent = count > 99 ? '99+' : String(count);
+    badgeEl.style.display = count > 0 ? 'inline-flex' : 'none';
+  }
+
   function renderAll() {
     renderSummaryStats();
+    renderRecycleBinBadge();
     renderSessionManager();
     renderGradingPanel();
     renderProgressMatrix();

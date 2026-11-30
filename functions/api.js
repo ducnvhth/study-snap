@@ -18,7 +18,8 @@ const SCHEMA_TABLE_STATEMENTS = [
   "CREATE TABLE IF NOT EXISTS practice_exercises (exercise_id TEXT PRIMARY KEY, title TEXT NOT NULL, lesson_tag TEXT NOT NULL DEFAULT '', total_score REAL NOT NULL DEFAULT 35, thresholds_json TEXT NOT NULL DEFAULT '{\"very_good\":31,\"good\":25}', sections_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT '')",
   "CREATE TABLE IF NOT EXISTS practice_submissions (submission_id TEXT PRIMARY KEY, exercise_id TEXT NOT NULL, student_id TEXT NOT NULL, student_name TEXT NOT NULL DEFAULT '', total_score REAL NOT NULL DEFAULT 0, max_score REAL NOT NULL DEFAULT 35, rating TEXT NOT NULL DEFAULT '', submitted_at TEXT NOT NULL DEFAULT '', section_scores_json TEXT NOT NULL DEFAULT '{}', answers_json TEXT NOT NULL DEFAULT '{}', manual_grades_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'submitted')",
   "CREATE TABLE IF NOT EXISTS auth_sessions (session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, role TEXT NOT NULL, refresh_hash TEXT NOT NULL, prev_refresh_hash TEXT NOT NULL DEFAULT '', prev_refresh_until INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, user_agent TEXT NOT NULL DEFAULT '')",
-  'CREATE TABLE IF NOT EXISTS login_attempts (attempt_key TEXT PRIMARY KEY, fail_count INTEGER NOT NULL DEFAULT 0, first_fail_at INTEGER NOT NULL, locked_until INTEGER NOT NULL DEFAULT 0)'
+  'CREATE TABLE IF NOT EXISTS login_attempts (attempt_key TEXT PRIMARY KEY, fail_count INTEGER NOT NULL DEFAULT 0, first_fail_at INTEGER NOT NULL, locked_until INTEGER NOT NULL DEFAULT 0)',
+  "CREATE TABLE IF NOT EXISTS recycle_bin (archive_id TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', subtitle TEXT NOT NULL DEFAULT '', deleted_by TEXT NOT NULL DEFAULT '', deleted_at TEXT NOT NULL DEFAULT '', deleted_at_ms INTEGER NOT NULL DEFAULT 0, expires_at_ms INTEGER NOT NULL DEFAULT 0, payload_json TEXT NOT NULL DEFAULT '{}', media_urls_json TEXT NOT NULL DEFAULT '[]', item_count INTEGER NOT NULL DEFAULT 1)"
 ];
 
 const SCHEMA_INDEX_STATEMENTS = [
@@ -30,7 +31,9 @@ const SCHEMA_INDEX_STATEMENTS = [
   'CREATE INDEX IF NOT EXISTS idx_vocabulary_lesson ON vocabulary(lesson_id)',
   'CREATE INDEX IF NOT EXISTS idx_practice_subs_ex_stu ON practice_submissions(exercise_id, student_id)',
   'CREATE INDEX IF NOT EXISTS idx_practice_subs_stu ON practice_submissions(student_id)',
-  'CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id, role)'
+  'CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id, role)',
+  'CREATE INDEX IF NOT EXISTS idx_recycle_expires ON recycle_bin(expires_at_ms)',
+  'CREATE INDEX IF NOT EXISTS idx_recycle_type ON recycle_bin(entity_type, deleted_at_ms)'
 ];
 
 const DEFAULT_TEACHER = {
@@ -48,6 +51,7 @@ const REFRESH_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
 const LOGIN_MAX_FAILS = 8;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
+const RETENTION_30_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const PBKDF2_PREFIX = 'pbkdf2_v1$';
 const STUDENT_PWD_ENC_PREFIX = 'enc_v1$';
 
@@ -661,32 +665,6 @@ function extractDriveIdSimple(url) {
   return m && m[1] ? m[1] : '';
 }
 
-async function filterUnreferencedDriveUrls(db, candidates) {
-  const list = collectDriveUrls(candidates);
-  if (list.length === 0) return [];
-  const subUrlsRes = await db
-    .prepare("SELECT media_url, teacher_voice_url FROM submissions WHERE media_url != '' OR teacher_voice_url != ''")
-    .all();
-  const stillUrls = new Set();
-  const stillIds = new Set();
-  (subUrlsRes && subUrlsRes.results ? subUrlsRes.results : []).forEach(function (r) {
-    [r.media_url, r.teacher_voice_url].forEach(function (rawField) {
-      parseMediaUrlList(rawField).forEach(function (clean) {
-        if (!clean) return;
-        stillUrls.add(clean);
-        const fid = extractDriveIdSimple(clean);
-        if (fid) stillIds.add(fid);
-      });
-    });
-  });
-  return list.filter(function (u) {
-    if (stillUrls.has(u)) return false;
-    const fid = extractDriveIdSimple(u);
-    if (fid && stillIds.has(fid)) return false;
-    return true;
-  });
-}
-
 function collectPracticeMediaUrls(sectionsInput) {
   let sections = sectionsInput;
   if (typeof sections === 'string') {
@@ -710,6 +688,644 @@ function collectPracticeMediaUrls(sectionsInput) {
     }
   });
   return collectDriveUrls(candidates);
+}
+
+async function collectActiveProtectedMediaRefs(db, opts) {
+  const includeRecycleBin = !opts || opts.includeRecycleBin !== false;
+  const stillUrls = new Set();
+  const stillIds = new Set();
+  const addRaw = function (rawField) {
+    parseMediaUrlList(rawField).forEach(function (clean) {
+      if (!clean) return;
+      stillUrls.add(clean);
+      const fid = extractDriveIdSimple(clean);
+      if (fid) stillIds.add(fid);
+    });
+  };
+  const stmts = [
+    db.prepare("SELECT media_url, teacher_voice_url FROM submissions WHERE media_url != '' OR teacher_voice_url != ''"),
+    db.prepare("SELECT sections_json FROM practice_exercises WHERE sections_json != ''")
+  ];
+  if (includeRecycleBin) {
+    stmts.push(
+      db
+        .prepare("SELECT media_urls_json FROM recycle_bin WHERE expires_at_ms > ? AND media_urls_json != '' AND media_urls_json != '[]'")
+        .bind(Date.now())
+    );
+  }
+  const batchRes = await db.batch(stmts);
+  const rows = function (idx) {
+    return batchRes[idx] && Array.isArray(batchRes[idx].results) ? batchRes[idx].results : [];
+  };
+  rows(0).forEach(function (r) {
+    addRaw(r.media_url);
+    addRaw(r.teacher_voice_url);
+  });
+  rows(1).forEach(function (r) {
+    collectPracticeMediaUrls(r.sections_json).forEach(addRaw);
+  });
+  if (includeRecycleBin) {
+    rows(2).forEach(function (r) {
+      addRaw(r.media_urls_json);
+    });
+  }
+  return { stillUrls: stillUrls, stillIds: stillIds };
+}
+
+async function filterUnreferencedDriveUrls(db, candidates, opts) {
+  const list = collectDriveUrls(candidates);
+  if (list.length === 0) return [];
+  const refs = await collectActiveProtectedMediaRefs(db, opts);
+  return list.filter(function (u) {
+    if (refs.stillUrls.has(u)) return false;
+    const fid = extractDriveIdSimple(u);
+    if (fid && refs.stillIds.has(fid)) return false;
+    return true;
+  });
+}
+
+function parseJsonSafe(rawVal, fallback) {
+  if (rawVal === undefined || rawVal === null || rawVal === '') return fallback;
+  if (typeof rawVal === 'object') return rawVal;
+  try {
+    return JSON.parse(String(rawVal));
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function countPracticeSectionItems(sectionsInput) {
+  const sections = parseJsonSafe(sectionsInput, []);
+  if (!Array.isArray(sections)) return 0;
+  let total = 0;
+  sections.forEach(function (sec) {
+    const items = sec && sec.data && Array.isArray(sec.data.items) ? sec.data.items : [];
+    total += items.length;
+  });
+  return total;
+}
+
+function buildArchiveInsertStatement(db, opts) {
+  const archiveId = makeShortId('ARC');
+  const nowMs = Date.now();
+  const expiresMs = nowMs + RETENTION_30_DAYS_MS;
+  const deletedAtStr = formatViDateTime(new Date(nowMs));
+  const mediaList = collectDriveUrls(opts.mediaUrls || []);
+  const stmt = db
+    .prepare(
+      'INSERT INTO recycle_bin (archive_id, entity_type, entity_id, title, subtitle, deleted_by, deleted_at, deleted_at_ms, expires_at_ms, payload_json, media_urls_json, item_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    )
+    .bind(
+      archiveId,
+      String(opts.entityType || 'item'),
+      String(opts.entityId || ''),
+      String(opts.title || 'Mục đã xóa'),
+      String(opts.subtitle || ''),
+      String(opts.deletedBy || 'GV'),
+      deletedAtStr,
+      nowMs,
+      expiresMs,
+      JSON.stringify(opts.payload || {}),
+      JSON.stringify(mediaList),
+      Math.max(1, Number(opts.itemCount || 1) || 1)
+    );
+  return { archiveId: archiveId, stmt: stmt, mediaUrls: mediaList };
+}
+
+async function archiveUnreferencedReplacedMedia(db, candidates, meta) {
+  const unreferenced = await filterUnreferencedDriveUrls(db, candidates);
+  if (unreferenced.length === 0) return [];
+  const info = meta || {};
+  const archiveIds = [];
+  const stmts = unreferenced.map(function (url) {
+    const built = buildArchiveInsertStatement(db, {
+      entityType: 'media',
+      entityId: String(info.submissionId || info.assignmentId || extractDriveIdSimple(url) || url),
+      title: String(info.title || 'File ghi âm / media đã thay thế'),
+      subtitle: String(info.subtitle || 'Voice Feedback cũ được lưu an toàn 30 ngày'),
+      deletedBy: String(info.deletedBy || 'GV'),
+      payload: {
+        submission_id: String(info.submissionId || ''),
+        assignment_id: String(info.assignmentId || ''),
+        student_id: String(info.studentId || ''),
+        previous_voice_url: url,
+        previous_voice_duration: String(info.duration || '')
+      },
+      mediaUrls: [url],
+      itemCount: 1
+    });
+    archiveIds.push(built.archiveId);
+    return built.stmt;
+  });
+  await runBatchedStatements(db, stmts);
+  return archiveIds;
+}
+
+async function getActiveRecycleBinCount(db) {
+  const row = await db
+    .prepare('SELECT COUNT(*) AS cnt FROM recycle_bin WHERE expires_at_ms > ?')
+    .bind(Date.now())
+    .first();
+  return row ? Number(row.cnt || 0) : 0;
+}
+
+async function cleanupExpiredRecycleBin(db) {
+  const nowMs = Date.now();
+  const expiredRes = await db
+    .prepare('SELECT archive_id, media_urls_json FROM recycle_bin WHERE expires_at_ms <= ?')
+    .bind(nowMs)
+    .all();
+  const expiredRows = expiredRes && Array.isArray(expiredRes.results) ? expiredRes.results : [];
+  if (expiredRows.length === 0) return [];
+  const mediaCandidates = [];
+  const delStmts = [];
+  expiredRows.forEach(function (r) {
+    if (r.archive_id) {
+      delStmts.push(db.prepare('DELETE FROM recycle_bin WHERE archive_id = ?').bind(r.archive_id));
+    }
+    parseMediaUrlList(r.media_urls_json).forEach(function (u) {
+      if (u) mediaCandidates.push(u);
+    });
+  });
+  if (delStmts.length > 0) {
+    await runBatchedStatements(db, delStmts);
+  }
+  return await filterUnreferencedDriveUrls(db, mediaCandidates);
+}
+
+function extractArchiveMediaPreviews(entityType, payloadObj, fallbackMediaUrls) {
+  const previews = [];
+  const seen = new Set();
+  const pushPreview = function (rawUrl, kind, label) {
+    parseMediaUrlList(rawUrl).forEach(function (clean) {
+      if (!clean || clean.indexOf('demo:') === 0 || seen.has(clean)) return;
+      seen.add(clean);
+      previews.push({
+        url: clean,
+        kind: kind || 'audio',
+        label: String(label || 'Tệp đính kèm')
+      });
+    });
+  };
+
+  if (entityType === 'practice_exercise' || entityType === 'practice_revision') {
+    const ex = payloadObj && payloadObj.exercise ? payloadObj.exercise : null;
+    const sections = ex ? parseJsonSafe(ex.sections_json, []) : [];
+    (Array.isArray(sections) ? sections : []).forEach(function (sec, idx) {
+      if (!sec || !sec.data) return;
+      const secLabel = sec.title || ('Phần ' + (idx + 1));
+      if (sec.data.audio_url) pushPreview(sec.data.audio_url, 'audio', 'File nghe • ' + secLabel);
+      if (sec.data.image_url) pushPreview(sec.data.image_url, 'image', 'Ảnh đề • ' + secLabel);
+      if (Array.isArray(sec.data.items)) {
+        sec.data.items.forEach(function (item, qIdx) {
+          if (item && item.audio_url) pushPreview(item.audio_url, 'audio', 'Audio câu ' + (qIdx + 1) + ' • ' + secLabel);
+          if (item && item.image_url) pushPreview(item.image_url, 'image', 'Ảnh câu ' + (qIdx + 1) + ' • ' + secLabel);
+        });
+      }
+    });
+  } else if (entityType === 'assignment' || entityType === 'student') {
+    const subs = payloadObj && Array.isArray(payloadObj.submissions) ? payloadObj.submissions : [];
+    subs.forEach(function (sub) {
+      if (!sub) return;
+      const mType = String(sub.media_type || 'audio').trim().toLowerCase();
+      const previewKind = mType === 'video' ? 'video' : (mType === 'image' ? 'image' : 'audio');
+      const stuTag = sub.student_id ? (' (' + sub.student_id + ')') : '';
+      if (sub.media_url) pushPreview(sub.media_url, previewKind, 'Bài làm HS' + stuTag);
+      if (sub.teacher_voice_url) pushPreview(sub.teacher_voice_url, 'audio', 'Voice chữa GV' + stuTag);
+    });
+  } else if (entityType === 'media') {
+    if (payloadObj && payloadObj.previous_voice_url) {
+      pushPreview(payloadObj.previous_voice_url, 'audio', 'File ghi âm đã thay thế');
+    }
+  }
+
+  (fallbackMediaUrls || []).forEach(function (u) {
+    pushPreview(u, 'audio', 'Tệp media lưu trữ');
+  });
+  return previews;
+}
+
+function formatArchiveSummaryRow(row) {
+  const nowMs = Date.now();
+  const payloadObj = parseJsonSafe(row && row.payload_json, {});
+  const mediaUrls = parseMediaUrlList(row && row.media_urls_json);
+  const expiresAtMs = Number(row && row.expires_at_ms) || 0;
+  const daysLeft = Math.max(0, Math.ceil((expiresAtMs - nowMs) / (24 * 60 * 60 * 1000)));
+  const entityType = String((row && row.entity_type) || '');
+  return {
+    archive_id: String(row.archive_id || ''),
+    entity_type: entityType,
+    entity_id: String(row.entity_id || ''),
+    title: String(row.title || ''),
+    subtitle: String(row.subtitle || ''),
+    deleted_by: String(row.deleted_by || ''),
+    deleted_at: String(row.deleted_at || ''),
+    deleted_at_ms: Number(row.deleted_at_ms) || 0,
+    expires_at_ms: expiresAtMs,
+    days_left: daysLeft,
+    item_count: Math.max(1, Number(row.item_count || 1) || 1),
+    media_urls: mediaUrls,
+    media_previews: extractArchiveMediaPreviews(entityType, payloadObj, mediaUrls)
+  };
+}
+
+async function listRecycleBinEntries(db) {
+  const res = await db
+    .prepare('SELECT archive_id, entity_type, entity_id, title, subtitle, deleted_by, deleted_at, deleted_at_ms, expires_at_ms, payload_json, media_urls_json, item_count FROM recycle_bin WHERE expires_at_ms > ? ORDER BY deleted_at_ms DESC, rowid DESC')
+    .bind(Date.now())
+    .all();
+  const rows = res && Array.isArray(res.results) ? res.results : [];
+  return rows.map(formatArchiveSummaryRow);
+}
+
+async function restoreRecycleBinRecord(db, archiveId, operatorId) {
+  const targetId = String(archiveId || '').trim();
+  if (!targetId) {
+    return { ok: false, status: 400, error: 'Thiếu mã mục cần khôi phục.' };
+  }
+  const row = await db
+    .prepare('SELECT * FROM recycle_bin WHERE archive_id = ? LIMIT 1')
+    .bind(targetId)
+    .first();
+  if (!row) {
+    return { ok: false, status: 404, error: 'Không tìm thấy mục này trong Kho lưu trữ 30 ngày.' };
+  }
+  if (Number(row.expires_at_ms || 0) <= Date.now()) {
+    await db.prepare('DELETE FROM recycle_bin WHERE archive_id = ?').bind(targetId).run();
+    const expiredMediaUrls = await filterUnreferencedDriveUrls(db, parseMediaUrlList(row.media_urls_json));
+    return { ok: false, status: 410, error: 'Mục này đã quá thời hạn lưu trữ 30 ngày.', expiredMediaUrls: expiredMediaUrls };
+  }
+
+  const payloadObj = parseJsonSafe(row.payload_json, {});
+  const entityType = String(row.entity_type || '').trim();
+  const stmts = [];
+
+  if (entityType === 'practice_exercise' || entityType === 'practice_revision') {
+    const ex = payloadObj && payloadObj.exercise ? payloadObj.exercise : null;
+    if (!ex || !ex.exercise_id) {
+      return { ok: false, status: 422, error: 'Dữ liệu đề luyện tập trong bản sao lưu bị thiếu.' };
+    }
+    const curEx = await db
+      .prepare('SELECT * FROM practice_exercises WHERE TRIM(exercise_id) = ? LIMIT 1')
+      .bind(String(ex.exercise_id).trim())
+      .first();
+    if (curEx && (String(curEx.sections_json || '') !== String(ex.sections_json || '') || String(curEx.title || '') !== String(ex.title || ''))) {
+      const curSecs = parseJsonSafe(curEx.sections_json, []);
+      const backupBuilt = buildArchiveInsertStatement(db, {
+        entityType: 'practice_revision',
+        entityId: String(curEx.exercise_id || ''),
+        title: String(curEx.title || ex.title || 'Đề luyện tập'),
+        subtitle: 'Sao lưu tự động trước khi khôi phục bản cũ (' + countPracticeSectionItems(curEx.sections_json) + ' câu)',
+        deletedBy: operatorId || 'GV',
+        payload: { exercise: curEx },
+        mediaUrls: collectPracticeMediaUrls(curEx.sections_json),
+        itemCount: Math.max(1, Array.isArray(curSecs) ? curSecs.length : 1)
+      });
+      stmts.push(backupBuilt.stmt);
+    }
+    stmts.push(
+      db
+        .prepare('INSERT OR REPLACE INTO practice_exercises (exercise_id, title, lesson_tag, total_score, thresholds_json, sections_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(
+          String(ex.exercise_id),
+          String(ex.title || 'Bài tập đã khôi phục'),
+          String(ex.lesson_tag || 'Bài 1'),
+          Number(ex.total_score) || 35,
+          String(ex.thresholds_json || '{"very_good":31,"good":25}'),
+          String(ex.sections_json || '[]'),
+          String(ex.created_at || formatViDateTime())
+        )
+    );
+    stmts.push(
+      db
+        .prepare("UPDATE assignments SET title = ?, lesson_tag = ? WHERE TRIM(exercise_id) = ? AND (TRIM(require_media) = 'practice' OR TRIM(require_media) = '')")
+        .bind(formatPracticeAssignmentTitle(ex.title || 'Bài tập đã khôi phục'), String(ex.lesson_tag || 'Bài 1'), String(ex.exercise_id).trim())
+    );
+    if (entityType === 'practice_exercise') {
+      const archivedAssignments = Array.isArray(payloadObj.assignments) ? payloadObj.assignments : [];
+      archivedAssignments.forEach(function (asg) {
+        if (!asg || !asg.assignment_id) return;
+        stmts.push(
+          db
+            .prepare('INSERT OR REPLACE INTO assignments (assignment_id, title, lesson_tag, due_date, description, require_media, session_tag, class_name, exercise_id, lesson_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .bind(
+              String(asg.assignment_id),
+              String(asg.title || ''),
+              String(asg.lesson_tag || ''),
+              String(asg.due_date || ''),
+              String(asg.description || ''),
+              String(asg.require_media || 'practice'),
+              String(asg.session_tag || 'Buổi 1'),
+              String(asg.class_name || 'unassigned'),
+              String(asg.exercise_id || ex.exercise_id),
+              String(asg.lesson_id || '')
+            )
+        );
+      });
+      const archivedSubs = Array.isArray(payloadObj.practice_submissions) ? payloadObj.practice_submissions : [];
+      archivedSubs.forEach(function (ps) {
+        if (!ps || !ps.submission_id) return;
+        stmts.push(
+          db
+            .prepare('INSERT OR REPLACE INTO practice_submissions (submission_id, exercise_id, student_id, student_name, total_score, max_score, rating, submitted_at, section_scores_json, answers_json, manual_grades_json, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .bind(
+              String(ps.submission_id),
+              String(ps.exercise_id || ex.exercise_id),
+              String(ps.student_id || ''),
+              String(ps.student_name || ''),
+              Number(ps.total_score) || 0,
+              Number(ps.max_score) || 35,
+              String(ps.rating || ''),
+              String(ps.submitted_at || ''),
+              String(ps.section_scores_json || '{}'),
+              String(ps.answers_json || '{}'),
+              String(ps.manual_grades_json || '{}'),
+              String(ps.status || 'submitted')
+            )
+        );
+      });
+    }
+  } else if (entityType === 'assignment') {
+    const asg = payloadObj && payloadObj.assignment ? payloadObj.assignment : null;
+    if (!asg || !asg.assignment_id) {
+      return { ok: false, status: 422, error: 'Dữ liệu bài tập trong bản sao lưu bị thiếu.' };
+    }
+    if (asg.class_name && isValidRealClassName(asg.class_name)) {
+      await ensureClassRecord(db, asg.class_name);
+    }
+    stmts.push(
+      db
+        .prepare('INSERT OR REPLACE INTO assignments (assignment_id, title, lesson_tag, due_date, description, require_media, session_tag, class_name, exercise_id, lesson_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(
+          String(asg.assignment_id),
+          String(asg.title || 'Bài tập đã khôi phục'),
+          String(asg.lesson_tag || ''),
+          String(asg.due_date || ''),
+          String(asg.description || ''),
+          String(asg.require_media || 'audio_or_video'),
+          String(asg.session_tag || 'Buổi 1'),
+          String(asg.class_name || 'all'),
+          String(asg.exercise_id || ''),
+          String(asg.lesson_id || '')
+        )
+    );
+    const archivedSubs = Array.isArray(payloadObj.submissions) ? payloadObj.submissions : [];
+    archivedSubs.forEach(function (sub) {
+      if (!sub || !sub.submission_id) return;
+      stmts.push(
+        db
+          .prepare('INSERT OR REPLACE INTO submissions (submission_id, assignment_id, student_id, submitted_at, student_note, media_type, media_url, media_duration, status, score, teacher_comment, teacher_voice_url, teacher_voice_duration, graded_at, practice_count, attempt_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(
+            String(sub.submission_id),
+            String(sub.assignment_id || asg.assignment_id),
+            String(sub.student_id || ''),
+            String(sub.submitted_at || ''),
+            String(sub.student_note || ''),
+            String(sub.media_type || 'audio'),
+            String(sub.media_url || ''),
+            String(sub.media_duration || ''),
+            String(sub.status || 'submitted'),
+            String(sub.score !== undefined && sub.score !== null ? sub.score : ''),
+            String(sub.teacher_comment || ''),
+            String(sub.teacher_voice_url || ''),
+            String(sub.teacher_voice_duration || ''),
+            String(sub.graded_at || ''),
+            Math.max(0, Number(sub.practice_count || 0) || 0),
+            Math.max(1, Number(sub.attempt_number || 1) || 1)
+          )
+      );
+    });
+  } else if (entityType === 'student') {
+    const stu = payloadObj && payloadObj.student ? payloadObj.student : null;
+    if (!stu || !stu.student_id) {
+      return { ok: false, status: 422, error: 'Dữ liệu học sinh trong bản sao lưu bị thiếu.' };
+    }
+    const cleanUsername = String(stu.username || '').trim().toLowerCase();
+    if (cleanUsername) {
+      const conflictStu = await db
+        .prepare('SELECT student_id, full_name FROM students WHERE LOWER(TRIM(username)) = ? AND TRIM(student_id) != ? LIMIT 1')
+        .bind(cleanUsername, String(stu.student_id).trim())
+        .first();
+      if (conflictStu) {
+        return {
+          ok: false,
+          status: 409,
+          error: 'Tên đăng nhập "' + cleanUsername + '" hiện đang được "' + String(conflictStu.full_name || conflictStu.student_id) + '" sử dụng. Hãy đổi tên tài khoản kia trước khi khôi phục.'
+        };
+      }
+    }
+    if (stu.class_name && isValidRealClassName(stu.class_name)) {
+      await ensureClassRecord(db, stu.class_name);
+    }
+    stmts.push(
+      db
+        .prepare('INSERT OR REPLACE INTO students (student_id, full_name, class_name, avatar_initials, username, password, password_enc, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(
+          String(stu.student_id),
+          String(stu.full_name || 'Học sinh'),
+          String(stu.class_name || 'Chưa xếp lớp'),
+          String(stu.avatar_initials || getInitials(stu.full_name || 'HS')),
+          cleanUsername,
+          String(stu.password || ''),
+          String(stu.password_enc || ''),
+          String(stu.created_at || formatViDate())
+        )
+    );
+    (Array.isArray(payloadObj.submissions) ? payloadObj.submissions : []).forEach(function (sub) {
+      if (!sub || !sub.submission_id) return;
+      stmts.push(
+        db
+          .prepare('INSERT OR REPLACE INTO submissions (submission_id, assignment_id, student_id, submitted_at, student_note, media_type, media_url, media_duration, status, score, teacher_comment, teacher_voice_url, teacher_voice_duration, graded_at, practice_count, attempt_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(
+            String(sub.submission_id),
+            String(sub.assignment_id || ''),
+            String(sub.student_id || stu.student_id),
+            String(sub.submitted_at || ''),
+            String(sub.student_note || ''),
+            String(sub.media_type || 'audio'),
+            String(sub.media_url || ''),
+            String(sub.media_duration || ''),
+            String(sub.status || 'submitted'),
+            String(sub.score !== undefined && sub.score !== null ? sub.score : ''),
+            String(sub.teacher_comment || ''),
+            String(sub.teacher_voice_url || ''),
+            String(sub.teacher_voice_duration || ''),
+            String(sub.graded_at || ''),
+            Math.max(0, Number(sub.practice_count || 0) || 0),
+            Math.max(1, Number(sub.attempt_number || 1) || 1)
+          )
+      );
+    });
+    (Array.isArray(payloadObj.exit_tickets) ? payloadObj.exit_tickets : []).forEach(function (lg) {
+      if (!lg || !lg.record_id) return;
+      stmts.push(
+        db
+          .prepare('INSERT OR REPLACE INTO exit_tickets (record_id, ticket_id, student_id, student_name, score, total, submitted_at, answers_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(
+            String(lg.record_id),
+            String(lg.ticket_id || ''),
+            String(lg.student_id || stu.student_id),
+            String(lg.student_name || stu.full_name || ''),
+            Number(lg.score) || 0,
+            Number(lg.total) || 0,
+            String(lg.submitted_at || ''),
+            String(lg.answers_json || '{}')
+          )
+      );
+    });
+    (Array.isArray(payloadObj.practice_submissions) ? payloadObj.practice_submissions : []).forEach(function (ps) {
+      if (!ps || !ps.submission_id) return;
+      stmts.push(
+        db
+          .prepare('INSERT OR REPLACE INTO practice_submissions (submission_id, exercise_id, student_id, student_name, total_score, max_score, rating, submitted_at, section_scores_json, answers_json, manual_grades_json, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(
+            String(ps.submission_id),
+            String(ps.exercise_id || ''),
+            String(ps.student_id || stu.student_id),
+            String(ps.student_name || stu.full_name || ''),
+            Number(ps.total_score) || 0,
+            Number(ps.max_score) || 35,
+            String(ps.rating || ''),
+            String(ps.submitted_at || ''),
+            String(ps.section_scores_json || '{}'),
+            String(ps.answers_json || '{}'),
+            String(ps.manual_grades_json || '{}'),
+            String(ps.status || 'submitted')
+          )
+      );
+    });
+  } else if (entityType === 'class') {
+    const className = String(payloadObj.class_name || row.title || '').trim();
+    const classRows = Array.isArray(payloadObj.classes) && payloadObj.classes.length > 0
+      ? payloadObj.classes
+      : [{ class_id: makeShortId('CLS'), class_name: className, created_at: formatViDate() }];
+    classRows.forEach(function (cls) {
+      if (!cls || !cls.class_name) return;
+      stmts.push(
+        db
+          .prepare('INSERT OR REPLACE INTO classes (class_id, class_name, created_at) VALUES (?, ?, ?)')
+          .bind(String(cls.class_id || makeShortId('CLS')), String(cls.class_name).trim(), String(cls.created_at || formatViDate()))
+      );
+    });
+    (Array.isArray(payloadObj.student_ids) ? payloadObj.student_ids : []).forEach(function (sid) {
+      const cleanSid = String(sid || '').trim();
+      if (!cleanSid || !className) return;
+      stmts.push(
+        db
+          .prepare("UPDATE students SET class_name = ? WHERE TRIM(student_id) = ? AND (TRIM(COALESCE(class_name, '')) = '' OR TRIM(class_name) = 'Chưa xếp lớp')")
+          .bind(className, cleanSid)
+      );
+    });
+  } else if (entityType === 'vocabulary') {
+    const vocabItems = Array.isArray(payloadObj.vocab_items) ? payloadObj.vocab_items : [];
+    vocabItems.forEach(function (v) {
+      if (!v || !v.vocab_id) return;
+      stmts.push(
+        db
+          .prepare('INSERT OR REPLACE INTO vocabulary (vocab_id, lesson_id, lesson_title, word, ipa, part_of_speech, meaning_vi, example_en, example_vi) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(
+            String(v.vocab_id),
+            String(v.lesson_id || ''),
+            String(v.lesson_title || ''),
+            String(v.word || ''),
+            String(v.ipa || ''),
+            String(v.part_of_speech || ''),
+            String(v.meaning_vi || ''),
+            String(v.example_en || ''),
+            String(v.example_vi || '')
+          )
+      );
+    });
+  } else if (entityType === 'media') {
+    const subId = String(payloadObj.submission_id || '').trim();
+    const asgId = String(payloadObj.assignment_id || '').trim();
+    const stuId = String(payloadObj.student_id || '').trim();
+    const prevVoiceUrl = String(payloadObj.previous_voice_url || '').trim();
+    const prevVoiceDur = String(payloadObj.previous_voice_duration || '').trim();
+    if (!prevVoiceUrl) {
+      return { ok: false, status: 422, error: 'Không tìm thấy đường dẫn file ghi âm để khôi phục.' };
+    }
+    let subRow = subId
+      ? await db.prepare('SELECT * FROM submissions WHERE submission_id = ? LIMIT 1').bind(subId).first()
+      : null;
+    if (!subRow && asgId && stuId) {
+      subRow = await db
+        .prepare('SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY COALESCE(attempt_number, 1) DESC, rowid DESC LIMIT 1')
+        .bind(asgId, stuId)
+        .first();
+    }
+    if (!subRow) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'Bài nộp BVN gắn với file ghi âm này hiện đang nằm trong Kho lưu trữ. Hãy khôi phục BVN hoặc Học sinh liên quan trước, hoặc nghe/lấy file trực tiếp ngay tại đây.'
+      };
+    }
+    const curVoice = String(subRow.teacher_voice_url || '').trim();
+    if (curVoice && curVoice !== prevVoiceUrl && curVoice.indexOf('demo:') !== 0) {
+      const backupVoiceBuilt = buildArchiveInsertStatement(db, {
+        entityType: 'media',
+        entityId: String(subRow.submission_id || subId),
+        title: 'File Voice Feedback đã hoán đổi',
+        subtitle: 'Lưu tự động khi khôi phục Voice cũ (' + String(subRow.assignment_id || asgId) + ')',
+        deletedBy: operatorId || 'GV',
+        payload: {
+          submission_id: String(subRow.submission_id || ''),
+          assignment_id: String(subRow.assignment_id || ''),
+          student_id: String(subRow.student_id || ''),
+          previous_voice_url: curVoice,
+          previous_voice_duration: String(subRow.teacher_voice_duration || '')
+        },
+        mediaUrls: collectDriveUrls([curVoice]),
+        itemCount: 1
+      });
+      stmts.push(backupVoiceBuilt.stmt);
+    }
+    stmts.push(
+      db
+        .prepare('UPDATE submissions SET teacher_voice_url = ?, teacher_voice_duration = ? WHERE submission_id = ?')
+        .bind(prevVoiceUrl, prevVoiceDur || String(subRow.teacher_voice_duration || ''), String(subRow.submission_id))
+    );
+  } else {
+    return { ok: false, status: 400, error: 'Loại dữ liệu lưu trữ không được hỗ trợ khôi phục.' };
+  }
+
+  stmts.push(db.prepare('DELETE FROM recycle_bin WHERE archive_id = ?').bind(targetId));
+  await runBatchedStatements(db, stmts);
+  return {
+    ok: true,
+    restored: {
+      archive_id: targetId,
+      entity_type: entityType,
+      entity_id: String(row.entity_id || ''),
+      title: String(row.title || '')
+    }
+  };
+}
+
+async function purgeRecycleBinRecord(db, archiveId) {
+  const targetId = String(archiveId || '').trim();
+  if (!targetId) {
+    return { ok: false, status: 400, error: 'Thiếu mã mục cần xóa vĩnh viễn.' };
+  }
+  const row = await db
+    .prepare('SELECT archive_id, entity_type, title, media_urls_json FROM recycle_bin WHERE archive_id = ? LIMIT 1')
+    .bind(targetId)
+    .first();
+  if (!row) {
+    return { ok: false, status: 404, error: 'Không tìm thấy mục này trong Kho lưu trữ.' };
+  }
+  await db.prepare('DELETE FROM recycle_bin WHERE archive_id = ?').bind(targetId).run();
+  const expiredMediaUrls = await filterUnreferencedDriveUrls(db, parseMediaUrlList(row.media_urls_json));
+  return {
+    ok: true,
+    purged: {
+      archive_id: targetId,
+      entity_type: String(row.entity_type || ''),
+      title: String(row.title || '')
+    },
+    deletedMediaUrls: expiredMediaUrls
+  };
 }
 
 async function runBatchedStatements(db, statements, chunkSize) {
@@ -843,7 +1459,8 @@ function sanitizePracticeExerciseForStudent(exRow, hasSubmitted) {
 
 async function getBootstrapData(db, metaOverride, session) {
   const meta = metaOverride || (await getMetaMap(db));
-  const batchRes = await db.batch([
+  const isTeacherUser = Boolean(session && session.role === 'teacher');
+  const queries = [
     db.prepare('SELECT teacher_id, full_name, username, subject FROM teachers ORDER BY rowid ASC'),
     db.prepare('SELECT class_id, class_name, created_at FROM classes ORDER BY rowid ASC'),
     db.prepare(
@@ -855,7 +1472,11 @@ async function getBootstrapData(db, metaOverride, session) {
     db.prepare('SELECT vocab_id, lesson_id, lesson_title, word, ipa, part_of_speech, meaning_vi, example_en, example_vi FROM vocabulary ORDER BY rowid ASC'),
     db.prepare('SELECT exercise_id, title, lesson_tag, total_score, thresholds_json, sections_json, created_at FROM practice_exercises ORDER BY rowid ASC'),
     db.prepare('SELECT submission_id, exercise_id, student_id, student_name, total_score, max_score, rating, submitted_at, section_scores_json, answers_json, manual_grades_json, status FROM practice_submissions ORDER BY rowid ASC')
-  ]);
+  ];
+  if (isTeacherUser) {
+    queries.push(db.prepare('SELECT COUNT(*) AS cnt FROM recycle_bin WHERE expires_at_ms > ?').bind(Date.now()));
+  }
+  const batchRes = await db.batch(queries);
 
   const rows = function (idx) {
     return batchRes[idx] && Array.isArray(batchRes[idx].results) ? batchRes[idx].results : [];
@@ -946,7 +1567,8 @@ async function getBootstrapData(db, metaOverride, session) {
     exitTicketLogs: rows(5),
     vocabulary: rows(6),
     practiceExercises: rows(7),
-    practiceSubmissions: rows(8)
+    practiceSubmissions: rows(8),
+    recycleBinCount: isTeacherUser && rows(9)[0] ? Number(rows(9)[0].cnt || 0) : 0
   };
 }
 
@@ -972,6 +1594,8 @@ async function buildMutationResponse(db, payload, preVer, extraFields, session, 
 
   if (needsBootstrap) {
     out.data = await getBootstrapData(db, null, session);
+  } else if (session && session.role === 'teacher' && out.recycleBinCount === undefined) {
+    out.recycleBinCount = await getActiveRecycleBinCount(db);
   }
   return jsonResponse(out, 200, null, setCookies);
 }
@@ -2527,6 +3151,32 @@ export async function handleApiRequest(request, env, ctx) {
         );
       }
 
+      if (action === 'listRecycleBin') {
+        if (auth.session.role !== 'teacher') {
+          return withSessionCookies(
+            jsonResponse({ ok: false, error: 'Chỉ Giáo viên mới có quyền truy cập Kho lưu trữ 30 ngày.' }, 403),
+            auth.setCookies
+          );
+        }
+        const expiredMediaUrls = await cleanupExpiredRecycleBin(db);
+        const items = await listRecycleBinEntries(db);
+        return jsonResponse(
+          {
+            ok: true,
+            backend: 'cloudflare-d1',
+            version: curVer,
+            expiresAt: auth.session.expiresAt,
+            retentionDays: 30,
+            count: items.length,
+            items: items,
+            expiredMediaUrls: expiredMediaUrls
+          },
+          200,
+          null,
+          auth.setCookies
+        );
+      }
+
       const clientVer = String(url.searchParams.get('v') || '').trim();
       if (clientVer && curVer && curVer !== '0' && clientVer === curVer) {
         return jsonResponse(
@@ -2737,7 +3387,9 @@ export async function handleApiRequest(request, env, ctx) {
       'deleteAssignment',
       'gradeManualTranslation',
       'savePracticeExercise',
-      'deletePracticeExercise'
+      'deletePracticeExercise',
+      'restoreFromRecycleBin',
+      'purgeRecycleBinItem'
     ]);
     if (TEACHER_ONLY_ACTIONS.has(action) && !isTeacher) {
       return respond(
@@ -2779,14 +3431,44 @@ export async function handleApiRequest(request, env, ctx) {
       if (!className) {
         return respond(jsonResponse({ ok: false, error: 'Thiếu tên lớp học.' }, 400));
       }
-      await db.batch([
+      const [clsRes, stuRes] = await db.batch([
+        db.prepare('SELECT * FROM classes WHERE LOWER(TRIM(class_name)) = LOWER(TRIM(?))').bind(className),
+        db.prepare('SELECT student_id FROM students WHERE LOWER(TRIM(class_name)) = LOWER(TRIM(?))').bind(className)
+      ]);
+      const matchedClasses = clsRes && Array.isArray(clsRes.results) ? clsRes.results : [];
+      const studentIds = (stuRes && Array.isArray(stuRes.results) ? stuRes.results : []).map(function (r) {
+        return String(r.student_id || '').trim();
+      }).filter(Boolean);
+      const stmts = [];
+      let archiveId = '';
+      if (matchedClasses.length > 0 || studentIds.length > 0) {
+        const arc = buildArchiveInsertStatement(db, {
+          entityType: 'class',
+          entityId: matchedClasses[0] && matchedClasses[0].class_id ? String(matchedClasses[0].class_id) : className,
+          title: 'Lớp học: ' + className,
+          subtitle: 'Gồm ' + studentIds.length + ' học sinh đã từng thuộc lớp này',
+          deletedBy: session.uid,
+          payload: {
+            class_name: className,
+            classes: matchedClasses,
+            student_ids: studentIds
+          },
+          mediaUrls: [],
+          itemCount: Math.max(1, studentIds.length)
+        });
+        archiveId = arc.archiveId;
+        stmts.push(arc.stmt);
+      }
+      stmts.push(
         db.prepare('DELETE FROM classes WHERE LOWER(TRIM(class_name)) = LOWER(TRIM(?))').bind(className),
         db
           .prepare("UPDATE students SET class_name = 'Chưa xếp lớp' WHERE LOWER(TRIM(class_name)) = LOWER(TRIM(?))")
           .bind(className)
-      ]);
+      );
+      await db.batch(stmts);
       return await mutate({
-        deletedClass: { deleted: true, class_name: className }
+        deletedClass: { deleted: true, class_name: className, archive_id: archiveId },
+        deletedMediaUrls: []
       });
     }
 
@@ -2894,35 +3576,78 @@ export async function handleApiRequest(request, env, ctx) {
         });
       }
 
-      const subMediaRes = await db
-        .prepare('SELECT media_url, teacher_voice_url FROM submissions WHERE TRIM(student_id) = ?')
-        .bind(studentId)
-        .all();
+      const [stuRes, subRes, exitRes, psRes] = await db.batch([
+        db.prepare('SELECT * FROM students WHERE TRIM(student_id) = ? LIMIT 1').bind(studentId),
+        db.prepare('SELECT * FROM submissions WHERE TRIM(student_id) = ?').bind(studentId),
+        db.prepare('SELECT * FROM exit_tickets WHERE TRIM(student_id) = ?').bind(studentId),
+        db.prepare('SELECT * FROM practice_submissions WHERE TRIM(student_id) = ?').bind(studentId)
+      ]);
+      const studentRow = stuRes && Array.isArray(stuRes.results) && stuRes.results[0] ? stuRes.results[0] : null;
+      const subRows = subRes && Array.isArray(subRes.results) ? subRes.results : [];
+      const exitRows = exitRes && Array.isArray(exitRes.results) ? exitRes.results : [];
+      const psRows = psRes && Array.isArray(psRes.results) ? psRes.results : [];
+
       const mediaCandidates = [];
-      (subMediaRes && subMediaRes.results ? subMediaRes.results : []).forEach(function (r) {
+      subRows.forEach(function (r) {
         mediaCandidates.push(r.media_url, r.teacher_voice_url);
       });
+      const collectedMedia = collectDriveUrls(mediaCandidates);
 
-      const batchOut = await db.batch([
+      const batchStmts = [];
+      let archiveId = '';
+      if (studentRow) {
+        const arc = buildArchiveInsertStatement(db, {
+          entityType: 'student',
+          entityId: studentId,
+          title: String(studentRow.full_name || studentId) + ' (' + String(studentRow.username || studentId) + ')',
+          subtitle:
+            (studentRow.class_name || 'Chưa xếp lớp') +
+            ' • ' +
+            subRows.length +
+            ' BVN • ' +
+            psRows.length +
+            ' bài cuối buổi • ' +
+            collectedMedia.length +
+            ' tệp media',
+          deletedBy: session.uid,
+          payload: {
+            student: studentRow,
+            submissions: subRows,
+            exit_tickets: exitRows,
+            practice_submissions: psRows
+          },
+          mediaUrls: collectedMedia,
+          itemCount: Math.max(1, subRows.length + psRows.length + exitRows.length)
+        });
+        archiveId = arc.archiveId;
+        batchStmts.push(arc.stmt);
+      }
+
+      const delStartIdx = batchStmts.length;
+      batchStmts.push(
         db.prepare('DELETE FROM students WHERE TRIM(student_id) = ?').bind(studentId),
         db.prepare('DELETE FROM submissions WHERE TRIM(student_id) = ?').bind(studentId),
         db.prepare('DELETE FROM exit_tickets WHERE TRIM(student_id) = ?').bind(studentId),
         db.prepare('DELETE FROM practice_submissions WHERE TRIM(student_id) = ?').bind(studentId),
         db.prepare("DELETE FROM auth_sessions WHERE user_id = ? AND role = 'student'").bind(studentId)
-      ]);
-      const changesOf = function (i) {
-        return batchOut[i] && batchOut[i].meta ? Number(batchOut[i].meta.changes || 0) : 0;
+      );
+
+      const batchOut = await db.batch(batchStmts);
+      const changesOf = function (offset) {
+        const r = batchOut[delStartIdx + offset];
+        return r && r.meta ? Number(r.meta.changes || 0) : 0;
       };
       return await mutate({
         deletedStudent: {
           deleted: changesOf(0) > 0,
           student_id: studentId,
+          archive_id: archiveId,
           deleted_students: changesOf(0),
           deleted_submissions: changesOf(1),
           deleted_exit_tickets: changesOf(2),
           deleted_practice_submissions: changesOf(3)
         },
-        deletedMediaUrls: await filterUnreferencedDriveUrls(db, mediaCandidates)
+        deletedMediaUrls: []
       });
     }
 
@@ -3154,6 +3879,18 @@ export async function handleApiRequest(request, env, ctx) {
           .bind(nextSubmittedAt, nextStatus, nextScore, nextComment, nextVoiceUrl, nextVoiceDur, nowStr, existing.submission_id)
           .run();
 
+        if (replacedUrls.length > 0) {
+          await archiveUnreferencedReplacedMedia(db, replacedUrls, {
+            submissionId: existing.submission_id,
+            assignmentId: assignmentId,
+            studentId: studentId,
+            title: 'Voice Feedback cũ (' + (assignmentId || 'BVN') + ')',
+            subtitle: 'Học sinh ' + (studentId || '') + ' • Lưu an toàn 30 ngày sau khi ghi âm lại',
+            deletedBy: session.uid,
+            duration: String(existing.teacher_voice_duration || '')
+          });
+        }
+
         return await mutate({
           submission: {
             submission_id: existing.submission_id,
@@ -3168,7 +3905,7 @@ export async function handleApiRequest(request, env, ctx) {
             teacher_voice_duration: nextVoiceDur,
             graded_at: nowStr
           },
-          deletedMediaUrls: await filterUnreferencedDriveUrls(db, replacedUrls)
+          deletedMediaUrls: []
         });
       } else {
         const newId = makeShortId('SUB');
@@ -3332,6 +4069,14 @@ export async function handleApiRequest(request, env, ctx) {
       });
 
       await runBatchedStatements(db, stmts);
+      if (replacedVoiceCandidates.length > 0) {
+        await archiveUnreferencedReplacedMedia(db, replacedVoiceCandidates, {
+          assignmentId: assignmentId,
+          title: 'Voice Feedback cũ bị thay thế khi Copy (' + (assignmentId || 'BVN') + ')',
+          subtitle: 'Lưu an toàn 30 ngày',
+          deletedBy: session.uid
+        });
+      }
       return await mutate({
         copiedFeedback: {
           assignment_id: assignmentId,
@@ -3339,7 +4084,7 @@ export async function handleApiRequest(request, env, ctx) {
           teacher_voice_url: incomingVoiceUrl,
           submissions: updatedSubmissions
         },
-        deletedMediaUrls: await filterUnreferencedDriveUrls(db, replacedVoiceCandidates)
+        deletedMediaUrls: []
       });
     }
 
@@ -3426,21 +4171,42 @@ export async function handleApiRequest(request, env, ctx) {
       const vocabId = String(payload.vocab_id || '').trim();
       const lessonId = String(payload.lesson_id || '').trim();
       let deletedCount = 0;
-      if (vocabId) {
-        const delRes = await db
-          .prepare('DELETE FROM vocabulary WHERE TRIM(vocab_id) = ?')
-          .bind(vocabId)
-          .run();
-        deletedCount = delRes && delRes.meta ? Number(delRes.meta.changes || 0) : 0;
-      } else if (lessonId) {
-        const delRes = await db
-          .prepare('DELETE FROM vocabulary WHERE TRIM(lesson_id) = ?')
-          .bind(lessonId)
-          .run();
-        deletedCount = delRes && delRes.meta ? Number(delRes.meta.changes || 0) : 0;
+      let archiveId = '';
+      if (vocabId || lessonId) {
+        const matchedRes = vocabId
+          ? await db.prepare('SELECT * FROM vocabulary WHERE TRIM(vocab_id) = ?').bind(vocabId).all()
+          : await db.prepare('SELECT * FROM vocabulary WHERE TRIM(lesson_id) = ?').bind(lessonId).all();
+        const matchedRows = matchedRes && Array.isArray(matchedRes.results) ? matchedRes.results : [];
+        if (matchedRows.length > 0) {
+          const arcTitle = vocabId && matchedRows.length === 1
+            ? String(matchedRows[0].word || vocabId) + (matchedRows[0].meaning_vi ? (' — ' + matchedRows[0].meaning_vi) : '')
+            : 'Từ vựng: ' + String(matchedRows[0].lesson_title || lessonId || 'Danh sách') + ' (' + matchedRows.length + ' từ)';
+          const arc = buildArchiveInsertStatement(db, {
+            entityType: 'vocabulary',
+            entityId: vocabId || lessonId,
+            title: arcTitle,
+            subtitle: 'Bài học: ' + String(matchedRows[0].lesson_title || matchedRows[0].lesson_id || ''),
+            deletedBy: session.uid,
+            payload: {
+              vocab_id: vocabId,
+              lesson_id: lessonId,
+              vocab_items: matchedRows
+            },
+            mediaUrls: [],
+            itemCount: matchedRows.length
+          });
+          archiveId = arc.archiveId;
+          const delStmt = vocabId
+            ? db.prepare('DELETE FROM vocabulary WHERE TRIM(vocab_id) = ?').bind(vocabId)
+            : db.prepare('DELETE FROM vocabulary WHERE TRIM(lesson_id) = ?').bind(lessonId);
+          const batchOut = await db.batch([arc.stmt, delStmt]);
+          const delMeta = batchOut[1] && batchOut[1].meta ? batchOut[1].meta : null;
+          deletedCount = delMeta ? Number(delMeta.changes || 0) : matchedRows.length;
+        }
       }
       return await mutate({
-        deletedVocab: { vocab_id: vocabId, lesson_id: lessonId, deleted_count: deletedCount }
+        deletedVocab: { vocab_id: vocabId, lesson_id: lessonId, deleted_count: deletedCount, archive_id: archiveId },
+        deletedMediaUrls: []
       });
     }
 
@@ -3549,30 +4315,64 @@ export async function handleApiRequest(request, env, ctx) {
           deletedMediaUrls: []
         });
       }
-      const subMediaRes = await db
-        .prepare('SELECT media_url, teacher_voice_url FROM submissions WHERE TRIM(assignment_id) = ?')
-        .bind(assignmentId)
-        .all();
+      const [asgRes, subRes] = await db.batch([
+        db.prepare('SELECT * FROM assignments WHERE TRIM(assignment_id) = ? LIMIT 1').bind(assignmentId),
+        db.prepare('SELECT * FROM submissions WHERE TRIM(assignment_id) = ?').bind(assignmentId)
+      ]);
+      const asgRow = asgRes && Array.isArray(asgRes.results) && asgRes.results[0] ? asgRes.results[0] : null;
+      const subRows = subRes && Array.isArray(subRes.results) ? subRes.results : [];
       const mediaCandidates = [];
-      (subMediaRes && subMediaRes.results ? subMediaRes.results : []).forEach(function (r) {
+      subRows.forEach(function (r) {
         mediaCandidates.push(r.media_url, r.teacher_voice_url);
       });
+      const collectedMedia = collectDriveUrls(mediaCandidates);
 
-      const batchOut = await db.batch([
+      const batchStmts = [];
+      let archiveId = '';
+      if (asgRow || subRows.length > 0) {
+        const arc = buildArchiveInsertStatement(db, {
+          entityType: 'assignment',
+          entityId: assignmentId,
+          title: (asgRow && asgRow.title) ? String(asgRow.title) : assignmentId,
+          subtitle:
+            ((asgRow && asgRow.lesson_tag) || 'Bài tập') +
+            ' • Lớp ' +
+            ((asgRow && asgRow.class_name) || 'all') +
+            ' • ' +
+            subRows.length +
+            ' bài nộp • ' +
+            collectedMedia.length +
+            ' tệp media',
+          deletedBy: session.uid,
+          payload: {
+            assignment: asgRow,
+            submissions: subRows
+          },
+          mediaUrls: collectedMedia,
+          itemCount: Math.max(1, subRows.length)
+        });
+        archiveId = arc.archiveId;
+        batchStmts.push(arc.stmt);
+      }
+      const delStart = batchStmts.length;
+      batchStmts.push(
         db.prepare('DELETE FROM assignments WHERE TRIM(assignment_id) = ?').bind(assignmentId),
         db.prepare('DELETE FROM submissions WHERE TRIM(assignment_id) = ?').bind(assignmentId)
-      ]);
-      const changesOf = function (i) {
-        return batchOut[i] && batchOut[i].meta ? Number(batchOut[i].meta.changes || 0) : 0;
+      );
+      const batchOut = await db.batch(batchStmts);
+      const changesOf = function (offset) {
+        const r = batchOut[delStart + offset];
+        return r && r.meta ? Number(r.meta.changes || 0) : 0;
       };
       return await mutate({
         deletedAssignment: {
           deleted: changesOf(0) > 0,
           assignment_id: assignmentId,
+          archive_id: archiveId,
           deleted_assignments: changesOf(0),
           deleted_submissions: changesOf(1)
         },
-        deletedMediaUrls: await filterUnreferencedDriveUrls(db, mediaCandidates)
+        deletedMediaUrls: []
       });
     }
 
@@ -3717,14 +4517,93 @@ export async function handleApiRequest(request, env, ctx) {
         typeof ex.sections === 'object' ? JSON.stringify(ex.sections) : String(ex.sections_json || '[]');
       const formattedAsgTitle = formatPracticeAssignmentTitle(cleanTitle);
 
-      await db.batch([
+      const prevEx = await db
+        .prepare('SELECT * FROM practice_exercises WHERE TRIM(exercise_id) = ? LIMIT 1')
+        .bind(exId)
+        .first();
+      const saveStmts = [];
+      let revisionArchiveId = '';
+
+      if (prevEx) {
+        const prevSections = parseJsonSafe(prevEx.sections_json, []);
+        const nextSections = parseJsonSafe(sectionsJson, []);
+        const prevMedia = collectPracticeMediaUrls(prevSections);
+        const nextMedia = collectPracticeMediaUrls(nextSections);
+        const nextMediaSet = new Set(nextMedia);
+        const nextMediaIds = new Set(nextMedia.map(extractDriveIdSimple).filter(Boolean));
+        const removedMedia = prevMedia.filter(function (u) {
+          if (nextMediaSet.has(u)) return false;
+          const fid = extractDriveIdSimple(u);
+          return !fid || !nextMediaIds.has(fid);
+        });
+        const prevSectionCount = Array.isArray(prevSections) ? prevSections.length : 0;
+        const nextSectionCount = Array.isArray(nextSections) ? nextSections.length : 0;
+        const prevItemCount = countPracticeSectionItems(prevSections);
+        const nextItemCount = countPracticeSectionItems(nextSections);
+        const sectionsChanged = String(prevEx.sections_json || '[]') !== sectionsJson;
+        const titleChanged = String(prevEx.title || '').trim() !== cleanTitle;
+
+        const shouldArchiveRevision =
+          prevSectionCount > 0 &&
+          (
+            removedMedia.length > 0 ||
+            nextSectionCount < prevSectionCount ||
+            prevItemCount > nextItemCount ||
+            (sectionsChanged && titleChanged)
+          );
+
+        if (shouldArchiveRevision) {
+          let isDuplicateRecent = false;
+          const latestRev = await db
+            .prepare("SELECT deleted_at_ms, payload_json FROM recycle_bin WHERE entity_type = 'practice_revision' AND entity_id = ? ORDER BY deleted_at_ms DESC LIMIT 1")
+            .bind(exId)
+            .first();
+          if (latestRev && Number(latestRev.deleted_at_ms || 0) > Date.now() - 300000) {
+            const lastPayload = parseJsonSafe(latestRev.payload_json, {});
+            const lastEx = lastPayload && lastPayload.exercise ? lastPayload.exercise : null;
+            if (lastEx && String(lastEx.sections_json || '') === String(prevEx.sections_json || '') && String(lastEx.title || '') === String(prevEx.title || '')) {
+              isDuplicateRecent = true;
+            }
+          }
+          if (!isDuplicateRecent) {
+            const reasons = [];
+            if (removedMedia.length > 0) reasons.push('thay/xóa ' + removedMedia.length + ' tệp nghe/ảnh');
+            if (nextSectionCount < prevSectionCount || prevItemCount > nextItemCount) {
+              reasons.push('giảm từ ' + prevItemCount + ' xuống ' + nextItemCount + ' câu');
+            }
+            if (titleChanged) reasons.push('đổi tên đề');
+            const revArc = buildArchiveInsertStatement(db, {
+              entityType: 'practice_revision',
+              entityId: exId,
+              title: String(prevEx.title || cleanTitle),
+              subtitle:
+                'Phiên bản trước khi sửa (' +
+                (reasons.length ? reasons.join(', ') : 'cập nhật nội dung') +
+                ') • ' +
+                prevSectionCount +
+                ' phần • ' +
+                prevMedia.length +
+                ' media',
+              deletedBy: session.uid,
+              payload: { exercise: prevEx },
+              mediaUrls: prevMedia,
+              itemCount: Math.max(1, prevItemCount || prevSectionCount)
+            });
+            revisionArchiveId = revArc.archiveId;
+            saveStmts.push(revArc.stmt);
+          }
+        }
+      }
+
+      saveStmts.push(
         db
           .prepare('INSERT OR REPLACE INTO practice_exercises (exercise_id, title, lesson_tag, total_score, thresholds_json, sections_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
           .bind(exId, cleanTitle, cleanTag, totalScore, thresholdsJson, sectionsJson, nowStr),
         db
           .prepare("UPDATE assignments SET title = ?, lesson_tag = ? WHERE TRIM(exercise_id) = ? AND (TRIM(require_media) = 'practice' OR TRIM(require_media) = '')")
           .bind(formattedAsgTitle, cleanTag, exId)
-      ]);
+      );
+      await db.batch(saveStmts);
 
       return await mutate({
         practiceExercise: {
@@ -3735,23 +4614,113 @@ export async function handleApiRequest(request, env, ctx) {
           thresholds: typeof ex.thresholds === 'object' ? ex.thresholds : undefined,
           sections: Array.isArray(ex.sections) ? ex.sections : undefined,
           updated_at: nowStr
-        }
+        },
+        revisionArchiveId: revisionArchiveId || undefined,
+        deletedMediaUrls: []
       });
     }
 
     if (action === 'deletePracticeExercise') {
       const exId = String(payload.exercise_id || '').trim();
-      const existing = await db
-        .prepare('SELECT sections_json FROM practice_exercises WHERE exercise_id = ? LIMIT 1')
-        .bind(exId)
-        .first();
-      const deletedMediaUrls = existing ? collectPracticeMediaUrls(existing.sections_json) : [];
-      const res = await db.prepare('DELETE FROM practice_exercises WHERE exercise_id = ?').bind(exId).run();
-      const deleted = res && res.meta ? Number(res.meta.changes || 0) > 0 : false;
+      if (!exId) {
+        return await mutate({ deleted: false, exercise_id: '', deletedMediaUrls: [] });
+      }
+      const [exRes, asgRes, subRes] = await db.batch([
+        db.prepare('SELECT * FROM practice_exercises WHERE TRIM(exercise_id) = ? LIMIT 1').bind(exId),
+        db.prepare('SELECT * FROM assignments WHERE TRIM(exercise_id) = ?').bind(exId),
+        db.prepare('SELECT * FROM practice_submissions WHERE TRIM(exercise_id) = ?').bind(exId)
+      ]);
+      const existing = exRes && Array.isArray(exRes.results) && exRes.results[0] ? exRes.results[0] : null;
+      const linkedAssignments = asgRes && Array.isArray(asgRes.results) ? asgRes.results : [];
+      const linkedSubs = subRes && Array.isArray(subRes.results) ? subRes.results : [];
+      const mediaUrls = existing ? collectPracticeMediaUrls(existing.sections_json) : [];
+      const secArr = existing ? parseJsonSafe(existing.sections_json, []) : [];
+      const itemTotal = existing ? countPracticeSectionItems(secArr) : 0;
+
+      const batchStmts = [];
+      let archiveId = '';
+      if (existing || linkedAssignments.length > 0 || linkedSubs.length > 0) {
+        const arc = buildArchiveInsertStatement(db, {
+          entityType: 'practice_exercise',
+          entityId: exId,
+          title: (existing && existing.title) ? String(existing.title) : exId,
+          subtitle:
+            ((existing && existing.lesson_tag) || 'Bài luyện tập') +
+            ' • ' +
+            (Array.isArray(secArr) ? secArr.length : 0) +
+            ' phần (' +
+            itemTotal +
+            ' câu) • ' +
+            linkedSubs.length +
+            ' bài nộp • ' +
+            mediaUrls.length +
+            ' media',
+          deletedBy: session.uid,
+          payload: {
+            exercise: existing,
+            assignments: linkedAssignments,
+            practice_submissions: linkedSubs
+          },
+          mediaUrls: mediaUrls,
+          itemCount: Math.max(1, itemTotal || linkedSubs.length)
+        });
+        archiveId = arc.archiveId;
+        batchStmts.push(arc.stmt);
+      }
+
+      const delStart = batchStmts.length;
+      batchStmts.push(
+        db.prepare('DELETE FROM practice_exercises WHERE TRIM(exercise_id) = ?').bind(exId),
+        db.prepare('DELETE FROM assignments WHERE TRIM(exercise_id) = ?').bind(exId),
+        db.prepare('DELETE FROM practice_submissions WHERE TRIM(exercise_id) = ?').bind(exId)
+      );
+      const batchOut = await db.batch(batchStmts);
+      const exDelMeta = batchOut[delStart] && batchOut[delStart].meta ? batchOut[delStart].meta : null;
+      const deleted = exDelMeta ? Number(exDelMeta.changes || 0) > 0 : Boolean(existing);
+
       return await mutate({
         deleted: deleted,
         exercise_id: exId,
-        deletedMediaUrls: deletedMediaUrls
+        archive_id: archiveId,
+        deletedMediaUrls: []
+      });
+    }
+
+    if (action === 'restoreFromRecycleBin') {
+      const archiveId = String(payload.archive_id || '').trim();
+      const restoredOut = await restoreRecycleBinRecord(db, archiveId, session.uid);
+      if (!restoredOut.ok) {
+        return respond(
+          jsonResponse(
+            {
+              ok: false,
+              error: restoredOut.error || 'Không thể khôi phục mục này.',
+              expiredMediaUrls: restoredOut.expiredMediaUrls || []
+            },
+            restoredOut.status || 400
+          )
+        );
+      }
+      return await mutate({
+        restored: restoredOut.restored,
+        deletedMediaUrls: []
+      });
+    }
+
+    if (action === 'purgeRecycleBinItem') {
+      const archiveId = String(payload.archive_id || '').trim();
+      const purgedOut = await purgeRecycleBinRecord(db, archiveId);
+      if (!purgedOut.ok) {
+        return respond(
+          jsonResponse(
+            { ok: false, error: purgedOut.error || 'Không thể xóa vĩnh viễn mục này.' },
+            purgedOut.status || 400
+          )
+        );
+      }
+      return await mutate({
+        purged: purgedOut.purged,
+        deletedMediaUrls: purgedOut.deletedMediaUrls || []
       });
     }
 

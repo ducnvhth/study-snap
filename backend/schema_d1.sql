@@ -110,6 +110,21 @@ CREATE TABLE IF NOT EXISTS practice_submissions (
   status TEXT NOT NULL DEFAULT 'submitted'
 );
 
+CREATE TABLE IF NOT EXISTS recycle_bin (
+  archive_id TEXT PRIMARY KEY,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  subtitle TEXT NOT NULL DEFAULT '',
+  deleted_by TEXT NOT NULL DEFAULT '',
+  deleted_at TEXT NOT NULL DEFAULT '',
+  deleted_at_ms INTEGER NOT NULL DEFAULT 0,
+  expires_at_ms INTEGER NOT NULL DEFAULT 0,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  media_urls_json TEXT NOT NULL DEFAULT '[]',
+  item_count INTEGER NOT NULL DEFAULT 1
+);
+
 CREATE INDEX IF NOT EXISTS idx_students_username ON students(username);
 CREATE INDEX IF NOT EXISTS idx_assignments_exercise ON assignments(exercise_id);
 CREATE INDEX IF NOT EXISTS idx_submissions_asg_stu ON submissions(assignment_id, student_id);
@@ -118,4 +133,6 @@ CREATE INDEX IF NOT EXISTS idx_exit_tickets_stu ON exit_tickets(student_id);
 CREATE INDEX IF NOT EXISTS idx_vocabulary_lesson ON vocabulary(lesson_id);
 CREATE INDEX IF NOT EXISTS idx_practice_subs_ex_stu ON practice_submissions(exercise_id, student_id);
 CREATE INDEX IF NOT EXISTS idx_practice_subs_stu ON practice_submissions(student_id);
+CREATE INDEX IF NOT EXISTS idx_recycle_expires ON recycle_bin(expires_at_ms);
+CREATE INDEX IF NOT EXISTS idx_recycle_type ON recycle_bin(entity_type, deleted_at_ms);
 

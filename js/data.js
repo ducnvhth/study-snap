@@ -844,26 +844,29 @@ window.StudySnapLoading = (function () {
     submitExitTicket: 'Đang lưu kết quả luyện tập...',
     submitPracticeExercise: 'Đang nộp bài luyện tập cuối buổi...',
     savePracticeExercise: 'Đang lưu đề luyện tập...',
-    deletePracticeExercise: 'Đang xóa đề luyện tập...',
+    deletePracticeExercise: 'Đang chuyển đề vào kho lưu trữ 30 ngày...',
     gradeManualTranslation: 'Đang lưu điểm chấm câu dịch...',
     addAssignment: 'Đang giao bài tập mới...',
     updateAssignmentRequireMedia: 'Đang cập nhật loại bài nộp BVN...',
     renameAssignmentSession: 'Đang cập nhật tên buổi học...',
-    deleteAssignment: 'Đang xóa bài tập...',
+    deleteAssignment: 'Đang chuyển bài tập vào kho lưu trữ 30 ngày...',
     assignExercisesToClass: 'Đang giao bài tập cho lớp...',
     unassignAssignment: 'Đang hủy giao bài cho lớp...',
     saveTeacherFeedback: 'Đang lưu nhận xét & phản hồi giọng nói...',
     copyTeacherFeedback: 'Đang sao chép file chữa & nhận xét cho các học sinh...',
     createClass: 'Đang tạo lớp học mới...',
-    deleteClass: 'Đang xóa lớp học...',
+    deleteClass: 'Đang chuyển lớp vào kho lưu trữ 30 ngày...',
     changeStudentClass: 'Đang chuyển lớp cho học sinh...',
     createStudentAccount: 'Đang tạo tài khoản học sinh...',
     resetStudentPassword: 'Đang cập nhật mật khẩu học sinh...',
     revealStudentPassword: 'Đang giải mã mật khẩu học sinh...',
-    deleteStudentAccount: 'Đang xóa tài khoản học sinh...',
+    deleteStudentAccount: 'Đang chuyển học sinh vào kho lưu trữ 30 ngày...',
     addVocabulary: 'Đang thêm từ vựng mới...',
     batchAddVocabulary: 'Đang nhập danh sách từ vựng...',
-    deleteVocabulary: 'Đang xóa từ vựng...',
+    deleteVocabulary: 'Đang chuyển từ vựng vào kho lưu trữ 30 ngày...',
+    listRecycleBin: 'Đang tải Kho lưu trữ 30 ngày...',
+    restoreFromRecycleBin: 'Đang khôi phục dữ liệu từ kho lưu trữ...',
+    purgeRecycleBinItem: 'Đang xóa vĩnh viễn khỏi kho lưu trữ...',
     uploadMedia: 'Đang tải tệp bài làm (âm thanh/video/ảnh) lên Google Drive...',
     importFromBootstrapData: 'Đang chuyển dữ liệu sang Cloudflare D1...',
     getMedia: 'Đang tải tệp âm thanh...'
@@ -971,8 +974,16 @@ window.StudySnapLoading = (function () {
       desc: 'Hệ thống đang đồng bộ hàng loạt từ vựng lên máy chủ. Vui lòng chờ.'
     },
     deleteVocabulary: {
-      title: 'Đang xóa từ vựng...',
-      desc: 'Vui lòng đợi hệ thống cập nhật lại kho từ vựng.'
+      title: 'Đang chuyển từ vựng vào kho lưu trữ...',
+      desc: 'Từ vựng sẽ được giữ an toàn 30 ngày để bạn khôi phục nếu cần.'
+    },
+    restoreFromRecycleBin: {
+      title: 'Đang khôi phục dữ liệu...',
+      desc: 'Hệ thống đang khôi phục lại bài tập, tài khoản và file ghi âm từ kho lưu trữ 30 ngày.'
+    },
+    purgeRecycleBinItem: {
+      title: 'Đang xóa vĩnh viễn khỏi kho lưu trữ...',
+      desc: 'Hệ thống đang xóa hoàn toàn bản ghi và giải phóng tệp media không còn sử dụng.'
     }
   };
 
@@ -1891,6 +1902,9 @@ window.StudySnapStore = (function () {
       }
     }
 
+    if (json.recycleBinCount !== undefined) {
+      stateObj.recycleBinCount = Math.max(0, Number(json.recycleBinCount || 0) || 0);
+    }
     if (json.version && stateObj.lastRemoteBootstrapAt) {
       stateObj.syncVersion = String(json.version);
     }
@@ -2140,6 +2154,9 @@ window.StudySnapStore = (function () {
           status: ps.status || 'submitted'
         };
       });
+    }
+    if (remoteData.recycleBinCount !== undefined) {
+      stateObj.recycleBinCount = Math.max(0, Number(remoteData.recycleBinCount || 0) || 0);
     }
 
     saveState(stateObj);
@@ -2825,6 +2842,9 @@ window.StudySnapStore = (function () {
           const retryRes = await postD1Json(wirePayload, 20000);
           json = retryRes.json;
         }
+        if (json && Array.isArray(json.expiredMediaUrls) && json.expiredMediaUrls.length > 0) {
+          cleanupDriveMediaViaGas(json.expiredMediaUrls);
+        }
         if (json && json.ok) {
           if (stateObj) stateObj.syncBackend = 'd1';
           if (Array.isArray(json.deletedMediaUrls) && json.deletedMediaUrls.length > 0) {
@@ -3120,13 +3140,85 @@ window.StudySnapStore = (function () {
 
   async function deletePracticeExercise(stateObj, exerciseId) {
     if (!stateObj.practiceExercises) return;
+    const targetId = String(exerciseId || '').trim();
     stateObj.practiceExercises = stateObj.practiceExercises.filter(function (e) {
-      return e.exercise_id !== exerciseId;
+      return String(e.exercise_id || '').trim() !== targetId;
     });
+    if (Array.isArray(stateObj.assignments)) {
+      stateObj.assignments = stateObj.assignments.filter(function (a) {
+        return String(a.exercise_id || '').trim() !== targetId;
+      });
+    }
+    if (Array.isArray(stateObj.practiceSubmissions)) {
+      stateObj.practiceSubmissions = stateObj.practiceSubmissions.filter(function (ps) {
+        return String(ps.exercise_id || '').trim() !== targetId;
+      });
+    }
     saveState(stateObj);
     return await syncPostToGas(stateObj, {
       action: 'deletePracticeExercise',
       exercise_id: exerciseId
+    });
+  }
+
+  async function fetchRecycleBin(stateObj) {
+    if (!canProbeD1Endpoint()) {
+      return { ok: false, error: 'Kho lưu trữ 30 ngày cần kết nối máy chủ Cloudflare D1.' };
+    }
+    const mode = await probeD1Mode();
+    if (mode !== 'd1') {
+      return { ok: false, error: 'Kho lưu trữ 30 ngày hiện chỉ khả dụng trên Cloudflare D1.' };
+    }
+    try {
+      const res = await fetchWithTimeout(
+        D1_API_ENDPOINT + '?action=listRecycleBin',
+        { credentials: 'same-origin', cache: 'no-store' },
+        20000
+      );
+      let json = null;
+      try {
+        json = await res.json();
+      } catch (e) {
+        json = null;
+      }
+      notifySessionExpiredIfNeeded(res.status, json, 'listRecycleBin');
+      if (json && json.ok) {
+        if (Array.isArray(json.expiredMediaUrls) && json.expiredMediaUrls.length > 0) {
+          cleanupDriveMediaViaGas(json.expiredMediaUrls);
+        }
+        if (stateObj && typeof json.count === 'number') {
+          stateObj.recycleBinCount = Math.max(0, Number(json.count) || 0);
+          saveState(stateObj);
+        }
+        return json;
+      }
+      return (json && json.error)
+        ? json
+        : { ok: false, error: 'Không thể tải danh sách Kho lưu trữ 30 ngày.' };
+    } catch (e) {
+      return { ok: false, error: 'Không thể kết nối máy chủ để tải Kho lưu trữ 30 ngày.' };
+    }
+  }
+
+  async function restoreFromRecycleBin(stateObj, archiveId) {
+    const targetId = String(archiveId || '').trim();
+    if (!targetId) {
+      return { ok: false, error: 'Thiếu mã mục cần khôi phục.' };
+    }
+    return await syncPostToGas(stateObj, {
+      action: 'restoreFromRecycleBin',
+      archive_id: targetId
+    });
+  }
+
+  async function purgeRecycleBinItem(stateObj, archiveId) {
+    const targetId = String(archiveId || '').trim();
+    if (!targetId) {
+      return { ok: false, error: 'Thiếu mã mục cần xóa vĩnh viễn.' };
+    }
+    return await syncPostToGas(stateObj, {
+      action: 'purgeRecycleBinItem',
+      archive_id: targetId
     });
   }
 
@@ -3823,6 +3915,9 @@ window.StudySnapStore = (function () {
     submitPracticeExercise: submitPracticeExercise,
     savePracticeExercise: savePracticeExercise,
     deletePracticeExercise: deletePracticeExercise,
+    fetchRecycleBin: fetchRecycleBin,
+    restoreFromRecycleBin: restoreFromRecycleBin,
+    purgeRecycleBinItem: purgeRecycleBinItem,
     deleteAssignment: deleteAssignment,
     deleteStudentAccount: deleteStudentAccount,
     revealStudentPassword: revealStudentPassword,
