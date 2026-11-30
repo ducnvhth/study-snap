@@ -802,7 +802,7 @@ async function archiveUnreferencedReplacedMedia(db, candidates, meta) {
       entityType: 'media',
       entityId: String(info.submissionId || info.assignmentId || extractDriveIdSimple(url) || url),
       title: String(info.title || 'File ghi âm / media đã thay thế'),
-      subtitle: String(info.subtitle || 'Voice Feedback cũ được lưu an toàn 30 ngày'),
+      subtitle: String(info.subtitle || 'Voice Feedback cũ được lưu dự phòng sau khi ghi âm lại'),
       deletedBy: String(info.deletedBy || 'GV'),
       payload: {
         submission_id: String(info.submissionId || ''),
@@ -948,12 +948,12 @@ async function restoreRecycleBinRecord(db, archiveId, operatorId) {
     .bind(targetId)
     .first();
   if (!row) {
-    return { ok: false, status: 404, error: 'Không tìm thấy mục này trong Kho lưu trữ 30 ngày.' };
+    return { ok: false, status: 404, error: 'Không tìm thấy mục này trong Kho lưu trữ.' };
   }
   if (Number(row.expires_at_ms || 0) <= Date.now()) {
     await db.prepare('DELETE FROM recycle_bin WHERE archive_id = ?').bind(targetId).run();
     const expiredMediaUrls = await filterUnreferencedDriveUrls(db, parseMediaUrlList(row.media_urls_json));
-    return { ok: false, status: 410, error: 'Mục này đã quá thời hạn lưu trữ 30 ngày.', expiredMediaUrls: expiredMediaUrls };
+    return { ok: false, status: 410, error: 'Mục này đã quá thời hạn lưu trữ.', expiredMediaUrls: expiredMediaUrls };
   }
 
   const payloadObj = parseJsonSafe(row.payload_json, {});
@@ -3154,7 +3154,7 @@ export async function handleApiRequest(request, env, ctx) {
       if (action === 'listRecycleBin') {
         if (auth.session.role !== 'teacher') {
           return withSessionCookies(
-            jsonResponse({ ok: false, error: 'Chỉ Giáo viên mới có quyền truy cập Kho lưu trữ 30 ngày.' }, 403),
+            jsonResponse({ ok: false, error: 'Chỉ Giáo viên mới có quyền truy cập Kho lưu trữ.' }, 403),
             auth.setCookies
           );
         }
@@ -3885,7 +3885,7 @@ export async function handleApiRequest(request, env, ctx) {
             assignmentId: assignmentId,
             studentId: studentId,
             title: 'Voice Feedback cũ (' + (assignmentId || 'BVN') + ')',
-            subtitle: 'Học sinh ' + (studentId || '') + ' • Lưu an toàn 30 ngày sau khi ghi âm lại',
+            subtitle: 'Học sinh ' + (studentId || '') + ' • Lưu dự phòng sau khi ghi âm lại',
             deletedBy: session.uid,
             duration: String(existing.teacher_voice_duration || '')
           });
@@ -4073,7 +4073,7 @@ export async function handleApiRequest(request, env, ctx) {
         await archiveUnreferencedReplacedMedia(db, replacedVoiceCandidates, {
           assignmentId: assignmentId,
           title: 'Voice Feedback cũ bị thay thế khi Copy (' + (assignmentId || 'BVN') + ')',
-          subtitle: 'Lưu an toàn 30 ngày',
+          subtitle: 'Lưu dự phòng sau khi sao chép',
           deletedBy: session.uid
         });
       }

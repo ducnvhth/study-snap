@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://script.google.com" crossorigin>
   <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:ital,wght@0,400;0,600;0,700;0,800;0,900;1,700&family=Baloo+2:wght@700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles/main.css?v=20261130b">
+  <link rel="stylesheet" href="styles/main.css?v=20261130c">
   <script src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
@@ -80,13 +80,13 @@
 
       <div class="utility-group">
         <span class="user-profile-pill" id="teacher-profile-pill">Giáo viên</span>
-        <button type="button" class="btn btn-outline btn-sm recycle-bin-trigger" id="btn-open-recycle-bin" title="Xem và khôi phục đề bài, file ghi âm, học sinh, bài nộp đã xóa hoặc thay thế trong 30 ngày qua">
+        <button type="button" class="btn btn-outline btn-sm recycle-bin-trigger" id="btn-open-recycle-bin" title="Xem và khôi phục đề bài, file ghi âm, bài nộp và tài khoản đã xóa hoặc thay thế">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="21 8 21 21 3 21 3 8"></polyline>
             <rect x="1" y="3" width="22" height="5" rx="1"></rect>
             <line x1="10" y1="12" x2="14" y2="12"></line>
           </svg>
-          <span>Kho lưu trữ 30 ngày</span>
+          <span>Kho lưu trữ</span>
           <span class="recycle-bin-badge tabular-nums" id="recycle-bin-count-badge" style="display: none;">0</span>
         </button>
         <button type="button" class="btn btn-outline btn-sm" id="btn-teacher-change-password" title="Đổi mật khẩu tài khoản Giáo viên">Đổi mật khẩu</button>
@@ -1959,7 +1959,7 @@
       <div id="delete-student-target-summary" class="delete-confirm-target"></div>
 
       <div class="delete-confirm-warning">
-        Tài khoản học sinh cùng toàn bộ bài nộp BVN, file ghi âm/video và kết quả luyện tập liên quan sẽ được chuyển vào <strong>Kho lưu trữ an toàn 30 ngày</strong>. Cô có thể khôi phục lại nguyên vẹn bất kỳ lúc nào trong vòng 30 ngày.
+        Tài khoản học sinh cùng toàn bộ bài nộp BVN, file ghi âm/video và kết quả luyện tập liên quan sẽ được chuyển vào <strong>Kho lưu trữ</strong> để cô có thể khôi phục lại khi cần.
       </div>
 
       <div class="banner-actions" style="justify-content: flex-end; gap: 10px;">
@@ -1970,7 +1970,7 @@
             <rect x="1" y="3" width="22" height="5" rx="1"></rect>
             <line x1="10" y1="12" x2="14" y2="12"></line>
           </svg>
-          <span>Chuyển vào kho 30 ngày</span>
+          <span>Chuyển vào kho lưu trữ</span>
         </button>
       </div>
     </div>
@@ -2130,7 +2130,7 @@
     </div>
   </div>
 
-  <!-- MODAL 8: KHO LƯU TRỮ AN TOÀN 30 NGÀY -->
+  <!-- MODAL 8: KHO LƯU TRỮ -->
   <div class="modal-backdrop" id="modal-recycle-bin" role="dialog" aria-modal="true" aria-labelledby="modal-recycle-bin-title">
     <div class="modal-dialog modal-dialog-xl">
       <div class="panel-header recycle-modal-header">
@@ -2141,9 +2141,9 @@
               <rect x="1" y="3" width="22" height="5" rx="1"></rect>
               <line x1="10" y1="12" x2="14" y2="12"></line>
             </svg>
-            <h2 id="modal-recycle-bin-title">Kho lưu trữ an toàn 30 ngày</h2>
+            <h2 id="modal-recycle-bin-title">Kho lưu trữ</h2>
           </div>
-          <p class="recycle-modal-subtitle">Mọi đề bài, phiên bản cũ trước khi chỉnh sửa, file ghi âm, bài nộp và tài khoản đã xóa đều được giữ nguyên vẹn trong 30 ngày.</p>
+          <p class="recycle-modal-subtitle">Mọi đề bài, bản lưu trước khi chỉnh sửa, file ghi âm, bài nộp và tài khoản đã xóa được giữ lại tại đây để cô khôi phục khi cần.</p>
         </div>
         <div class="recycle-modal-header-actions">
           <button type="button" class="btn btn-outline btn-sm" id="btn-refresh-recycle-bin" title="Làm mới danh sách kho lưu trữ">
@@ -2161,6 +2161,9 @@
       </div>
 
       <div class="recycle-bin-toolbar">
+        <div class="recycle-search-wrap">
+          <input type="search" id="recycle-bin-search" class="form-control" placeholder="Tìm theo tên bài, tên học sinh hoặc mã..." aria-label="Tìm trong Kho lưu trữ">
+        </div>
         <div class="recycle-filter-pills" id="recycle-bin-filters" role="group" aria-label="Lọc theo loại dữ liệu">
           <button type="button" class="recycle-filter-pill is-active" data-recycle-filter="all" aria-pressed="true">Tất cả</button>
           <button type="button" class="recycle-filter-pill" data-recycle-filter="practice" aria-pressed="false">Đề &amp; Bản sao lưu</button>
@@ -2168,9 +2171,6 @@
           <button type="button" class="recycle-filter-pill" data-recycle-filter="media" aria-pressed="false">File ghi âm</button>
           <button type="button" class="recycle-filter-pill" data-recycle-filter="people" aria-pressed="false">Học sinh &amp; Lớp</button>
           <button type="button" class="recycle-filter-pill" data-recycle-filter="vocabulary" aria-pressed="false">Từ vựng</button>
-        </div>
-        <div class="recycle-search-wrap">
-          <input type="search" id="recycle-bin-search" class="form-control" placeholder="Tìm theo tên bài, tên học sinh, mã ID..." aria-label="Tìm trong Kho lưu trữ">
         </div>
       </div>
 
@@ -2184,11 +2184,11 @@
 
   <script src="js/vocab_data.js?v=20261114h"></script>
   <script src="js/vocab_suite.js?v=20261116f"></script>
-  <script src="js/data.js?v=20261130b"></script>
+  <script src="js/data.js?v=20261130c"></script>
   <script src="js/auth.js?v=20261128e"></script>
   <script src="js/audio.js?v=20261128e"></script>
   <script src="js/google_form_import.js?v=20261116w"></script>
   <script src="js/pptx_import.js?v=20261116x"></script>
-  <script src="js/teacher.js?v=20261130b"></script>
+  <script src="js/teacher.js?v=20261130c"></script>
 </body>
 </html>

@@ -1219,11 +1219,11 @@
             const asgId = btn.getAttribute('data-delete-asg-item');
             const targetAsg = state.assignments.find(function (a) { return a.assignment_id === asgId; });
             const title = targetAsg ? targetAsg.title : asgId;
-            if (!confirm('Chuyển BVN "' + title + '" (cùng các bài nộp liên quan) vào Kho lưu trữ 30 ngày?\n\nCô có thể khôi phục lại bất kỳ lúc nào trong vòng 30 ngày.')) return;
+            if (!confirm('Chuyển BVN "' + title + '" (cùng các bài nộp liên quan) vào Kho lưu trữ?\n\nCô có thể khôi phục lại bất kỳ lúc nào khi cần.')) return;
             await runWithLoading(btn, 'Đang lưu trữ...', async function () {
               await window.StudySnapStore.deleteAssignment(state, asgId);
             });
-            showToast('Đã chuyển BVN vào Kho lưu trữ 30 ngày!');
+            showToast('Đã chuyển BVN vào Kho lưu trữ!');
             renderAll();
           });
         });
@@ -3197,7 +3197,7 @@
           await window.StudySnapStore.deleteVocabulary(state, { vocab_id: vocabId });
         });
         renderAll();
-        showToast('Đã chuyển từ "' + target.word + '" vào Kho lưu trữ 30 ngày.');
+        showToast('Đã chuyển từ "' + target.word + '" vào Kho lưu trữ.');
       },
       onSourceChange: function (snap) {
         if (snap && snap.sourceKey) ui.selectedLesson = snap.sourceKey;
@@ -7915,7 +7915,7 @@
           window.confirm(
             'Chuyển bài tập "' +
               ex.title +
-              '" vào Kho lưu trữ an toàn 30 ngày?\n\nToàn bộ câu hỏi, file nghe và bài nộp học sinh sẽ được lưu trữ 30 ngày để cô khôi phục bất kỳ lúc nào.'
+              '" vào Kho lưu trữ?\n\nToàn bộ câu hỏi, file nghe và bài nộp học sinh sẽ được giữ lại để cô khôi phục bất kỳ lúc nào.'
           )
         ) {
           cancelPracticeAutoSaveTimer(ex.exercise_id);
@@ -7929,7 +7929,7 @@
               ? state.practiceExercises[0].exercise_id
               : null;
           renderAll();
-          showToast('Đã chuyển bài tập vào Kho lưu trữ 30 ngày!');
+          showToast('Đã chuyển bài tập vào Kho lưu trữ!');
         }
       });
     }
@@ -8384,7 +8384,7 @@
       });
     }
 
-    // Kho lưu trữ an toàn 30 ngày (Recycle Bin)
+    // Kho lưu trữ (Recycle Bin)
     const recycleUi = {
       filter: 'all',
       search: '',
@@ -8435,7 +8435,7 @@
         recycleBodyEl.innerHTML =
           '<div class="recycle-empty-state">' +
             '<span class="ss-spinner" aria-hidden="true"></span>' +
-            '<p class="recycle-empty-title" style="margin-top: 10px;">Đang tải dữ liệu Kho lưu trữ 30 ngày...</p>' +
+            '<p class="recycle-empty-title" style="margin-top: 10px;">Đang tải dữ liệu Kho lưu trữ...</p>' +
           '</div>';
         return;
       }
@@ -8465,11 +8465,11 @@
               '<line x1="10" y1="12" x2="14" y2="12"></line>' +
             '</svg>' +
             '<p class="recycle-empty-title">' +
-              (isUnfilteredEmpty ? 'Kho lưu trữ 30 ngày hiện đang trống' : 'Không tìm thấy mục phù hợp với bộ lọc') +
+              (isUnfilteredEmpty ? 'Kho lưu trữ hiện đang trống' : 'Không tìm thấy mục phù hợp với bộ lọc') +
             '</p>' +
             '<p class="recycle-item-subtitle">' +
               (isUnfilteredEmpty
-                ? 'Khi xóa đề bài, học sinh, BVN hoặc thay file ghi âm mới, bản cũ sẽ tự động xuất hiện tại đây trong 30 ngày.'
+                ? 'Khi xóa đề bài, học sinh, BVN hoặc thay file ghi âm mới, bản cũ sẽ tự động được giữ lại tại đây để cô khôi phục.'
                 : 'Hãy xóa từ khóa tìm kiếm hoặc chọn bộ lọc "Tất cả" để xem đầy đủ danh sách.') +
             '</p>' +
           '</div>';
@@ -8565,7 +8565,7 @@
       const res = await window.StudySnapStore.fetchRecycleBin(state);
       recycleUi.loading = false;
       if (!res || !res.ok) {
-        recycleUi.error = (res && res.error) || 'Không thể tải danh sách Kho lưu trữ 30 ngày.';
+        recycleUi.error = (res && res.error) || 'Không thể tải danh sách Kho lưu trữ.';
         recycleUi.items = [];
         renderRecycleBinBody();
         return;
@@ -8746,15 +8746,15 @@
           return;
         }
         const confirmDelete = window.confirm(
-          'Chuyển BVN "' + asgToDelete.title + '" vào Kho lưu trữ 30 ngày?\n\n' +
-          'Bài nộp và file ghi âm/video của học sinh vẫn được lưu an toàn trong Kho lưu trữ 30 ngày để cô khôi phục lại khi cần.'
+          'Chuyển BVN "' + asgToDelete.title + '" vào Kho lưu trữ?\n\n' +
+          'Bài nộp và file ghi âm/video của học sinh vẫn được giữ lại trong Kho lưu trữ để cô khôi phục khi cần.'
         );
         if (!confirmDelete) return;
 
         await runWithLoading(btnDeleteAsg, 'Đang lưu trữ...', async function () {
           await window.StudySnapStore.deleteAssignment(state, asgToDelete.assignment_id);
         });
-        showToast('Đã chuyển BVN "' + asgToDelete.title + '" vào Kho lưu trữ 30 ngày!');
+        showToast('Đã chuyển BVN "' + asgToDelete.title + '" vào Kho lưu trữ!');
         const remaining = getFilteredAssignments();
         ui.gradingAssignmentId = remaining[0] ? remaining[0].assignment_id : '';
         renderAll();
@@ -12730,7 +12730,7 @@
         visibleStudentPasswordIds.delete(targetStudent.student_id);
         closeDeleteStudentModal(true);
         renderAll();
-        showToast('Đã chuyển học sinh ' + targetStudent.full_name + ' (' + targetStudent.student_id + ') vào Kho lưu trữ 30 ngày!');
+        showToast('Đã chuyển học sinh ' + targetStudent.full_name + ' (' + targetStudent.student_id + ') vào Kho lưu trữ!');
       });
     }
 
@@ -12998,7 +12998,7 @@
         if (studentsInClass.length > 0) {
           const confirmDel = window.confirm(
             'Lớp "' + clsName + '" hiện đang có ' + studentsInClass.length + ' học sinh!\n\n' +
-            'Chuyển lớp này vào Kho lưu trữ 30 ngày? (Các học sinh tạm thời chuyển thành "Chưa xếp lớp" và sẽ tự động trở lại lớp nếu cô khôi phục trong 30 ngày)'
+            'Chuyển lớp này vào Kho lưu trữ? (Các học sinh tạm thời chuyển thành "Chưa xếp lớp" và sẽ tự động trở lại lớp nếu cô khôi phục)'
           );
           if (!confirmDel) return;
           studentsInClass.forEach(function (s) { s.class_name = 'Chưa xếp lớp'; });
@@ -13015,7 +13015,7 @@
         });
         if (ui.studentAccountsClassFilter === clsName) ui.studentAccountsClassFilter = 'all';
         renderAll();
-        showToast('Đã chuyển lớp học "' + clsName + '" vào Kho lưu trữ 30 ngày!');
+        showToast('Đã chuyển lớp học "' + clsName + '" vào Kho lưu trữ!');
         return;
       }
 

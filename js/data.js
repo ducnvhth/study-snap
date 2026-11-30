@@ -844,27 +844,27 @@ window.StudySnapLoading = (function () {
     submitExitTicket: 'Đang lưu kết quả luyện tập...',
     submitPracticeExercise: 'Đang nộp bài luyện tập cuối buổi...',
     savePracticeExercise: 'Đang lưu đề luyện tập...',
-    deletePracticeExercise: 'Đang chuyển đề vào kho lưu trữ 30 ngày...',
+    deletePracticeExercise: 'Đang chuyển đề vào kho lưu trữ...',
     gradeManualTranslation: 'Đang lưu điểm chấm câu dịch...',
     addAssignment: 'Đang giao bài tập mới...',
     updateAssignmentRequireMedia: 'Đang cập nhật loại bài nộp BVN...',
     renameAssignmentSession: 'Đang cập nhật tên buổi học...',
-    deleteAssignment: 'Đang chuyển bài tập vào kho lưu trữ 30 ngày...',
+    deleteAssignment: 'Đang chuyển bài tập vào kho lưu trữ...',
     assignExercisesToClass: 'Đang giao bài tập cho lớp...',
     unassignAssignment: 'Đang hủy giao bài cho lớp...',
     saveTeacherFeedback: 'Đang lưu nhận xét & phản hồi giọng nói...',
     copyTeacherFeedback: 'Đang sao chép file chữa & nhận xét cho các học sinh...',
     createClass: 'Đang tạo lớp học mới...',
-    deleteClass: 'Đang chuyển lớp vào kho lưu trữ 30 ngày...',
+    deleteClass: 'Đang chuyển lớp vào kho lưu trữ...',
     changeStudentClass: 'Đang chuyển lớp cho học sinh...',
     createStudentAccount: 'Đang tạo tài khoản học sinh...',
     resetStudentPassword: 'Đang cập nhật mật khẩu học sinh...',
     revealStudentPassword: 'Đang giải mã mật khẩu học sinh...',
-    deleteStudentAccount: 'Đang chuyển học sinh vào kho lưu trữ 30 ngày...',
+    deleteStudentAccount: 'Đang chuyển học sinh vào kho lưu trữ...',
     addVocabulary: 'Đang thêm từ vựng mới...',
     batchAddVocabulary: 'Đang nhập danh sách từ vựng...',
-    deleteVocabulary: 'Đang chuyển từ vựng vào kho lưu trữ 30 ngày...',
-    listRecycleBin: 'Đang tải Kho lưu trữ 30 ngày...',
+    deleteVocabulary: 'Đang chuyển từ vựng vào kho lưu trữ...',
+    listRecycleBin: 'Đang tải Kho lưu trữ...',
     restoreFromRecycleBin: 'Đang khôi phục dữ liệu từ kho lưu trữ...',
     purgeRecycleBinItem: 'Đang xóa vĩnh viễn khỏi kho lưu trữ...',
     uploadMedia: 'Đang tải tệp bài làm (âm thanh/video/ảnh) lên Google Drive...',
@@ -975,11 +975,11 @@ window.StudySnapLoading = (function () {
     },
     deleteVocabulary: {
       title: 'Đang chuyển từ vựng vào kho lưu trữ...',
-      desc: 'Từ vựng sẽ được giữ an toàn 30 ngày để bạn khôi phục nếu cần.'
+      desc: 'Từ vựng đã được lưu lại để bạn khôi phục nếu cần.'
     },
     restoreFromRecycleBin: {
       title: 'Đang khôi phục dữ liệu...',
-      desc: 'Hệ thống đang khôi phục lại bài tập, tài khoản và file ghi âm từ kho lưu trữ 30 ngày.'
+      desc: 'Hệ thống đang khôi phục lại bài tập, tài khoản và file ghi âm từ kho lưu trữ.'
     },
     purgeRecycleBinItem: {
       title: 'Đang xóa vĩnh viễn khỏi kho lưu trữ...',
@@ -3163,11 +3163,11 @@ window.StudySnapStore = (function () {
 
   async function fetchRecycleBin(stateObj) {
     if (!canProbeD1Endpoint()) {
-      return { ok: false, error: 'Kho lưu trữ 30 ngày cần kết nối máy chủ Cloudflare D1.' };
+      return { ok: false, error: 'Kho lưu trữ cần kết nối máy chủ Cloudflare D1.' };
     }
     const mode = await probeD1Mode();
     if (mode !== 'd1') {
-      return { ok: false, error: 'Kho lưu trữ 30 ngày hiện chỉ khả dụng trên Cloudflare D1.' };
+      return { ok: false, error: 'Kho lưu trữ hiện chỉ khả dụng trên Cloudflare D1.' };
     }
     try {
       const res = await fetchWithTimeout(
@@ -3194,9 +3194,9 @@ window.StudySnapStore = (function () {
       }
       return (json && json.error)
         ? json
-        : { ok: false, error: 'Không thể tải danh sách Kho lưu trữ 30 ngày.' };
+        : { ok: false, error: 'Không thể tải danh sách Kho lưu trữ.' };
     } catch (e) {
-      return { ok: false, error: 'Không thể kết nối máy chủ để tải Kho lưu trữ 30 ngày.' };
+      return { ok: false, error: 'Không thể kết nối máy chủ để tải Kho lưu trữ.' };
     }
   }
 
