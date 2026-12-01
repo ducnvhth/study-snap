@@ -254,26 +254,22 @@
             </div>
 
             <form id="student-submit-hw-form">
-              <!-- Thanh Phân Loại Buổi Học (Buổi 1, Buổi 2... giúp không bị rối khi có nhiều bài) -->
+              <!-- Thanh Phân Loại & Danh Sách BVN Theo Buổi Học -->
               <div class="session-filter-container" id="student-session-filter-container">
                 <div class="session-filter-header">
                   <span class="session-filter-title">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-                    <span>Chọn Buổi học:</span>
+                    <span>Chọn Bài tập về nhà (BVN):</span>
                   </span>
-                  <span style="font-size:0.8125rem;color:var(--color-muted-foreground);" id="student-session-summary-text">Chọn buổi để xem BVN tương ứng</span>
+                  <span class="session-summary-badge" id="student-session-summary-text">Chọn buổi để xem BVN tương ứng</span>
                 </div>
                 <div class="session-pills-row" id="student-session-pills-row" role="tablist" aria-label="Danh sách buổi học BVN">
                   <!-- Dynamically populated by student.js -->
                 </div>
-                <div class="sub-asg-chips-row" id="student-subtask-chips-row">
-                  <!-- Dynamically populated sub-assignment chips -->
+                <div class="bvn-picker-list" id="student-subtask-chips-row" role="listbox" aria-label="Danh sách bài tập về nhà">
+                  <!-- Dynamically populated structured BVN rows -->
                 </div>
-              </div>
-
-              <div class="form-group">
-                <label class="form-label" for="student-assignment-select">Chọn Bài tập về nhà (BVN)</label>
-                <select id="student-assignment-select" class="form-control"></select>
+                <select id="student-assignment-select" class="sr-only" aria-hidden="true" tabindex="-1"></select>
               </div>
 
               <div class="assignment-brief-box" id="student-assignment-brief">

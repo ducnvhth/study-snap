@@ -63,7 +63,8 @@
 
   const ui = {
     activeTab: 'practice',
-    selectedHomeworkSession: 'all',
+    selectedHomeworkSession: 'auto',
+    showAllHomeworkSessions: false,
     selectedAssignmentId: state.assignments[0] ? state.assignments[0].assignment_id : 'BVN01_1',
     selectedAttemptSubId: null,
     resubmitExpandedAsgId: null,
@@ -540,149 +541,380 @@
     });
   }
 
+  function getAssignmentSessionTag(asg) {
+    return String((asg && asg.session_tag) || 'Buổi 1').trim() || 'Buổi 1';
+  }
+
+  function parseHomeworkSessionNumber(sessionTag) {
+    const clean = String(sessionTag || '').trim();
+    if (!clean) return null;
+    const m = clean.match(/buổi\s*(\d+)/i) || clean.match(/(\d+)/);
+    if (!m) return null;
+    const n = Number(m[1]);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function sortSessionsNewestFirst(assignments) {
+    const entriesMap = {};
+    const entries = [];
+    (assignments || []).forEach(function (asg, idx) {
+      const tag = getAssignmentSessionTag(asg);
+      if (!entriesMap[tag]) {
+        entriesMap[tag] = {
+          tag: tag,
+          num: parseHomeworkSessionNumber(tag),
+          lastIndex: idx
+        };
+        entries.push(entriesMap[tag]);
+      } else {
+        entriesMap[tag].lastIndex = idx;
+      }
+    });
+    entries.sort(function (a, b) {
+      if (a.num !== null && b.num !== null && a.num !== b.num) {
+        return b.num - a.num;
+      }
+      return b.lastIndex - a.lastIndex;
+    });
+    return entries.map(function (e) { return e.tag; });
+  }
+
+  function sortAssignmentsNewestSessionFirst(assignments, orderedSessions) {
+    const sessionOrder = Array.isArray(orderedSessions) ? orderedSessions : sortSessionsNewestFirst(assignments);
+    const rankMap = {};
+    sessionOrder.forEach(function (tag, idx) {
+      rankMap[tag] = idx;
+    });
+    return (assignments || [])
+      .map(function (asg, idx) { return { asg: asg, idx: idx }; })
+      .sort(function (a, b) {
+        const rankA = Object.prototype.hasOwnProperty.call(rankMap, getAssignmentSessionTag(a.asg))
+          ? rankMap[getAssignmentSessionTag(a.asg)]
+          : 9999;
+        const rankB = Object.prototype.hasOwnProperty.call(rankMap, getAssignmentSessionTag(b.asg))
+          ? rankMap[getAssignmentSessionTag(b.asg)]
+          : 9999;
+        if (rankA !== rankB) return rankA - rankB;
+        return a.idx - b.idx;
+      })
+      .map(function (entry) { return entry.asg; });
+  }
+
+  function getAssignmentStatusInfo(asg, studentId) {
+    const attempts = asg && studentId ? getSubmissionAttempts(asg.assignment_id, studentId) : [];
+    const sub = attempts.length ? attempts[attempts.length - 1] : null;
+    const attNum = sub ? Math.max(attempts.length, Number(sub.attempt_number || 1) || 1) : 0;
+    const attPrefix = attNum > 1 ? ('L' + attNum + ' · ') : '';
+    const hasScore = sub && sub.score !== '' && sub.score !== undefined && sub.score !== null;
+
+    if (!sub) {
+      return {
+        sub: null,
+        attNum: 0,
+        needsAction: true,
+        statusClass: 'is-missing',
+        statusText: 'Chưa nộp',
+        selectLabel: 'Chưa nộp'
+      };
+    }
+    if (sub.status === 'resubmit_required') {
+      return {
+        sub: sub,
+        attNum: attNum,
+        needsAction: true,
+        statusClass: 'is-resubmit',
+        statusText: attPrefix + 'Cần nộp lại',
+        selectLabel: (attNum > 1 ? 'Lần ' + attNum + ' • ' : '') + 'Cô yêu cầu nộp lại' + (hasScore ? (' • ' + sub.score + '/10') : '')
+      };
+    }
+    if (sub.status === 'graded') {
+      return {
+        sub: sub,
+        attNum: attNum,
+        needsAction: false,
+        statusClass: 'is-graded',
+        statusText: attPrefix + (hasScore ? (sub.score + 'đ') : 'Đã chấm'),
+        selectLabel: (attNum > 1 ? 'Lần ' + attNum + ' • ' : '') + 'Đã chấm: ' + sub.score + (asg && asg.require_media === 'practice' ? 'đ' : '/10')
+      };
+    }
+    return {
+      sub: sub,
+      attNum: attNum,
+      needsAction: false,
+      statusClass: 'is-submitted',
+      statusText: attNum > 1 ? ('Lần ' + attNum + ' · Chờ chữa') : 'Đã nộp',
+      selectLabel: (attNum > 1 ? 'Lần ' + attNum + ' • ' : '') + 'Đã nộp • Chờ phản hồi GV'
+    };
+  }
+
+  function getHomeworkMediaHintLabel(reqMedia) {
+    const clean = String(reqMedia || '').trim().toLowerCase();
+    if (clean === 'image') return 'Chụp ảnh bài làm';
+    if (clean === 'audio_video_image' || clean === 'any') return 'Thu âm / Video / Ảnh';
+    if (clean === 'video') return 'Quay Video';
+    return 'Thu âm / Video';
+  }
+
+  function selectHomeworkAssignment(asgId, nextSession) {
+    if (nextSession) {
+      ui.selectedHomeworkSession = nextSession;
+    }
+    if (asgId) {
+      ui.selectedAssignmentId = asgId;
+    }
+    ui.selectedAttemptSubId = null;
+    ui.resubmitExpandedAsgId = null;
+    ui.dismissedAutoResubmitAsgId = null;
+    ui.pendingMedia = null;
+    const noteAreaEl = document.getElementById('student-note-textarea');
+    if (noteAreaEl) noteAreaEl.value = '';
+    renderPendingMediaPreview();
+    renderHomeworkSection();
+  }
+
   function renderHomeworkSection() {
     const student = getActiveStudent();
+    const stuId = student ? student.student_id : '';
     const selectEl = document.getElementById('student-assignment-select');
     const studentAssignments = getStudentAssignments(student);
 
-    // Trích xuất toàn bộ các Buổi học có bài tập
-    const sessions = [];
-    studentAssignments.forEach(function (asg) {
-      const s = (asg.session_tag || 'Buổi 1').trim();
-      if (s && sessions.indexOf(s) === -1) {
-        sessions.push(s);
+    // Sắp xếp Buổi học mới nhất lên đầu (Buổi 6 -> Buổi 5 -> ... -> Buổi 1)
+    const sessions = sortSessionsNewestFirst(studentAssignments);
+    const orderedAssignments = sortAssignmentsNewestSessionFirst(studentAssignments, sessions);
+
+    const statusById = {};
+    const sessionStats = {};
+    sessions.forEach(function (s) {
+      sessionStats[s] = { total: 0, todo: 0 };
+    });
+
+    const todoAssignments = [];
+    orderedAssignments.forEach(function (asg) {
+      const st = getAssignmentStatusInfo(asg, stuId);
+      statusById[asg.assignment_id] = st;
+      const sTag = getAssignmentSessionTag(asg);
+      if (sessionStats[sTag]) {
+        sessionStats[sTag].total += 1;
+        if (st.needsAction) sessionStats[sTag].todo += 1;
+      }
+      if (st.needsAction) {
+        todoAssignments.push(asg);
       }
     });
 
-    if (ui.selectedHomeworkSession !== 'all' && sessions.indexOf(ui.selectedHomeworkSession) === -1 && sessions.length > 0) {
-      ui.selectedHomeworkSession = 'all';
+    // Chế độ lọc thông minh: mặc định hiện bài Cần làm trước (nếu có), nếu đã nộp hết thì mở Buổi mới nhất
+    let activeFilter = ui.selectedHomeworkSession || 'auto';
+    if (activeFilter === 'auto') {
+      activeFilter = todoAssignments.length > 0 ? 'todo' : (sessions[0] || 'all');
+    } else if (activeFilter === 'todo' && todoAssignments.length === 0) {
+      const currentMatch = orderedAssignments.find(function (a) { return a.assignment_id === ui.selectedAssignmentId; });
+      activeFilter = currentMatch ? getAssignmentSessionTag(currentMatch) : (sessions[0] || 'all');
+    } else if (activeFilter !== 'all' && activeFilter !== 'todo' && sessions.indexOf(activeFilter) === -1) {
+      activeFilter = todoAssignments.length > 0 ? 'todo' : (sessions[0] || 'all');
     }
 
-    // Hiển thị thanh nút bấm chuyển Buổi học (Pills)
+    // Hiển thị thanh chọn Buổi học gọn gàng, không che khuất bởi scrollbar ngang
     const sessionPillsRow = document.getElementById('student-session-pills-row');
     if (sessionPillsRow) {
-      let pillsHtml =
-        '<button type="button" class="session-pill' +
-        (ui.selectedHomeworkSession === 'all' ? ' is-active' : '') +
-        '" data-hw-session="all">' +
-        '<span>Tất cả các buổi</span>' +
-        '<span class="pill-count">' + studentAssignments.length + '</span>' +
-        '</button>';
+      let pillsHtml = '';
+      if (todoAssignments.length > 0) {
+        pillsHtml +=
+          '<button type="button" class="session-pill is-todo' +
+          (activeFilter === 'todo' ? ' is-active' : '') +
+          '" data-hw-session="todo">' +
+          '<span>Cần làm</span>' +
+          '<span class="pill-count">' + todoAssignments.length + '</span>' +
+          '</button>';
+      }
+
+      const maxCollapsedSessions = 6;
+      const canCollapseSessions = sessions.length > 7;
+      const visibleSessionSet = {};
+      if (!canCollapseSessions || ui.showAllHomeworkSessions) {
+        sessions.forEach(function (s) { visibleSessionSet[s] = true; });
+      } else {
+        sessions.slice(0, maxCollapsedSessions).forEach(function (s) { visibleSessionSet[s] = true; });
+        sessions.forEach(function (s) {
+          if (s === activeFilter || (sessionStats[s] && sessionStats[s].todo > 0)) {
+            visibleSessionSet[s] = true;
+          }
+        });
+      }
+      const hiddenSessionsCount = sessions.filter(function (s) { return !visibleSessionSet[s]; }).length;
 
       sessions.forEach(function (s) {
-        const countInSession = studentAssignments.filter(function (a) {
-          return (a.session_tag || 'Buổi 1').trim() === s;
-        }).length;
-        const isActive = ui.selectedHomeworkSession === s;
+        if (!visibleSessionSet[s]) return;
+        const stats = sessionStats[s] || { total: 0, todo: 0 };
+        const isActive = activeFilter === s;
         pillsHtml +=
           '<button type="button" class="session-pill' +
           (isActive ? ' is-active' : '') +
-          '" data-hw-session="' + escapeHtml(s) + '">' +
+          '" data-hw-session="' + escapeHtml(s) + '"' +
+          (stats.todo > 0 ? (' title="' + escapeHtml(s) + ' có ' + stats.todo + ' bài chưa hoàn thành"') : '') +
+          '>' +
+          (stats.todo > 0 ? '<span class="session-pill-dot" aria-hidden="true"></span>' : '') +
           '<span>' + escapeHtml(s) + '</span>' +
-          '<span class="pill-count">' + countInSession + '</span>' +
+          '<span class="pill-count">' + stats.total + '</span>' +
           '</button>';
       });
+
+      if (canCollapseSessions) {
+        pillsHtml +=
+          '<button type="button" class="session-pill is-toggle" data-hw-toggle-sessions="1">' +
+          (ui.showAllHomeworkSessions ? 'Thu gọn buổi cũ' : ('+ ' + hiddenSessionsCount + ' buổi cũ')) +
+          '</button>';
+      }
+
+      if (orderedAssignments.length > 0) {
+        pillsHtml +=
+          '<button type="button" class="session-pill' +
+          (activeFilter === 'all' ? ' is-active' : '') +
+          '" data-hw-session="all">' +
+          '<span>Tất cả</span>' +
+          '<span class="pill-count">' + orderedAssignments.length + '</span>' +
+          '</button>';
+      }
+
       sessionPillsRow.innerHTML = pillsHtml;
 
       sessionPillsRow.querySelectorAll('[data-hw-session]').forEach(function (btn) {
         btn.addEventListener('click', function () {
           const s = btn.getAttribute('data-hw-session');
-          ui.selectedHomeworkSession = s;
-          const inSession = s === 'all'
-            ? studentAssignments
-            : studentAssignments.filter(function (a) { return (a.session_tag || 'Buổi 1').trim() === s; });
-          if (inSession.length > 0) {
-            ui.selectedAssignmentId = inSession[0].assignment_id;
-            ui.selectedAttemptSubId = null;
-            ui.resubmitExpandedAsgId = null;
-            ui.dismissedAutoResubmitAsgId = null;
-            ui.pendingMedia = null;
-            const noteAreaEl = document.getElementById('student-note-textarea');
-            if (noteAreaEl) noteAreaEl.value = '';
-            renderPendingMediaPreview();
-          }
-          renderHomeworkSection();
+          if (!s) return;
+          const inFilter = s === 'todo'
+            ? todoAssignments
+            : (s === 'all'
+              ? orderedAssignments
+              : orderedAssignments.filter(function (a) { return getAssignmentSessionTag(a) === s; }));
+          const keepCurrent = inFilter.some(function (a) { return a.assignment_id === ui.selectedAssignmentId; });
+          const nextAsgId = keepCurrent ? ui.selectedAssignmentId : (inFilter[0] ? inFilter[0].assignment_id : ui.selectedAssignmentId);
+          selectHomeworkAssignment(nextAsgId, s);
         });
       });
+
+      const toggleSessionsBtn = sessionPillsRow.querySelector('[data-hw-toggle-sessions]');
+      if (toggleSessionsBtn) {
+        toggleSessionsBtn.addEventListener('click', function () {
+          ui.showAllHomeworkSessions = !ui.showAllHomeworkSessions;
+          renderHomeworkSection();
+        });
+      }
     }
 
-    // Lọc bài tập theo Buổi học đã chọn
-    const filteredAssignments = ui.selectedHomeworkSession === 'all'
-      ? studentAssignments
-      : studentAssignments.filter(function (a) {
-          return (a.session_tag || 'Buổi 1').trim() === ui.selectedHomeworkSession;
-        });
+    // Lọc danh sách BVN theo chế độ đang chọn
+    const filteredAssignments = activeFilter === 'todo'
+      ? todoAssignments
+      : (activeFilter === 'all'
+        ? orderedAssignments
+        : orderedAssignments.filter(function (a) {
+            return getAssignmentSessionTag(a) === activeFilter;
+          }));
 
     if (filteredAssignments.length > 0 && !filteredAssignments.some(function (a) { return a.assignment_id === ui.selectedAssignmentId; })) {
       ui.selectedAssignmentId = filteredAssignments[0].assignment_id;
     }
 
-    // Hiển thị chip chọn nhanh các bài nhỏ trong buổi
+    function formatPickerItemTitle(asg) {
+      const tag = String((asg && asg.lesson_tag) || '').trim();
+      const rawTitle = String((asg && asg.title) || tag || 'Bài tập về nhà').trim();
+      if (!tag) return rawTitle;
+      const escTag = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const stripped = rawTitle.replace(new RegExp('^' + escTag + '\\s*[:：\\-–]+\\s*', 'i'), '').trim();
+      return stripped || rawTitle;
+    }
+
+    function renderPickerRowHtml(asg) {
+      const st = statusById[asg.assignment_id] || getAssignmentStatusInfo(asg, stuId);
+      const isSelected = asg.assignment_id === ui.selectedAssignmentId;
+      const metaParts = [getHomeworkMediaHintLabel(asg.require_media)];
+      if (asg.due_date) {
+        metaParts.push('Hạn: ' + asg.due_date);
+      }
+      return (
+        '<button type="button" role="option" aria-selected="' + (isSelected ? 'true' : 'false') + '" ' +
+        'class="bvn-picker-item' +
+        (isSelected ? ' is-active' : '') +
+        (st.needsAction ? ' is-needs-action' : '') +
+        '" data-subtask-id="' + escapeHtml(asg.assignment_id) + '">' +
+        '<div class="bvn-picker-item-main">' +
+        '<div class="bvn-picker-item-title-row">' +
+        (asg.lesson_tag
+          ? '<span class="bvn-picker-lesson-badge">' + escapeHtml(asg.lesson_tag) + '</span>'
+          : '') +
+        '<span class="bvn-picker-item-title">' + escapeHtml(formatPickerItemTitle(asg)) + '</span>' +
+        '</div>' +
+        '<div class="bvn-picker-item-meta">' + escapeHtml(metaParts.join(' • ')) + '</div>' +
+        '</div>' +
+        '<span class="bvn-picker-status ' + st.statusClass + '">' + escapeHtml(st.statusText) + '</span>' +
+        '</button>'
+      );
+    }
+
+    // Hiển thị danh sách BVN rõ ràng: đầy đủ tiêu đề + phân nhóm theo Buổi khi xem Cần làm / Tất cả
     const subtaskChipsRow = document.getElementById('student-subtask-chips-row');
     if (subtaskChipsRow) {
       if (filteredAssignments.length > 0) {
         subtaskChipsRow.style.display = 'flex';
-        subtaskChipsRow.innerHTML = filteredAssignments.map(function (asg) {
-          const attempts = getSubmissionAttempts(asg.assignment_id, student.student_id);
-          const sub = attempts.length ? attempts[attempts.length - 1] : null;
-          const attNum = sub ? Math.max(attempts.length, Number(sub.attempt_number || 1) || 1) : 0;
-          const attPrefix = attNum > 1 ? ('L' + attNum + ' • ') : '';
-          const isSelected = asg.assignment_id === ui.selectedAssignmentId;
-          let badgeBg = 'var(--soft)';
-          let badgeFg = 'var(--muted)';
-          let badgeBorder = 'rgba(45, 27, 78, 0.14)';
-          let statusText = 'Chưa nộp';
-          if (sub && sub.status === 'resubmit_required') {
-            badgeBg = '#FFE4EC';
-            badgeFg = '#9E1650';
-            badgeBorder = '#FF85B3';
-            statusText = attPrefix + 'Cần nộp lại';
-          } else if (sub && sub.status === 'graded') {
-            badgeBg = 'var(--mint-lt)';
-            badgeFg = 'var(--color-success-text)';
-            badgeBorder = 'var(--color-success-border)';
-            statusText = attPrefix + (sub.score !== '' && sub.score !== undefined && sub.score !== null ? (sub.score + 'đ') : 'Đã chấm');
-          } else if (sub) {
-            badgeBg = 'var(--ylt)';
-            badgeFg = 'var(--color-warning-text)';
-            badgeBorder = 'var(--color-warning-border)';
-            statusText = attNum > 1 ? ('Lần ' + attNum + ' • Chờ chữa') : 'Đã nộp';
-          }
-          return (
-            '<button type="button" class="sub-asg-chip' + (isSelected ? ' is-active' : '') + '" data-subtask-id="' + escapeHtml(asg.assignment_id) + '">' +
-            '<span>' + escapeHtml(asg.lesson_tag || asg.title) + '</span>' +
-            '<span class="tabular-nums" style="font-size:0.75rem;padding:2px 8px;border-radius:var(--radius-full);background:' + badgeBg + ';color:' + badgeFg + ';border:1px solid ' + badgeBorder + ';font-weight:700;">' +
-            escapeHtml(statusText) +
-            '</span>' +
-            '</button>'
-          );
-        }).join('');
+        const showGroupedBySession = activeFilter === 'all' || activeFilter === 'todo';
+        subtaskChipsRow.classList.toggle('is-scrollable', filteredAssignments.length > 4 || activeFilter === 'all');
 
-        subtaskChipsRow.querySelectorAll('[data-subtask-id]').forEach(function (chip) {
-          chip.addEventListener('click', function () {
-            ui.selectedAssignmentId = chip.getAttribute('data-subtask-id');
-            ui.selectedAttemptSubId = null;
-            ui.resubmitExpandedAsgId = null;
-            ui.dismissedAutoResubmitAsgId = null;
-            ui.pendingMedia = null;
-            const noteAreaEl = document.getElementById('student-note-textarea');
-            if (noteAreaEl) noteAreaEl.value = '';
-            renderPendingMediaPreview();
-            renderHomeworkSection();
+        if (showGroupedBySession) {
+          const groupCounts = {};
+          filteredAssignments.forEach(function (x) {
+            const g = getAssignmentSessionTag(x);
+            groupCounts[g] = (groupCounts[g] || 0) + 1;
+          });
+          let html = '';
+          let lastGroup = '';
+          filteredAssignments.forEach(function (asg) {
+            const sTag = getAssignmentSessionTag(asg);
+            if (sTag !== lastGroup) {
+              lastGroup = sTag;
+              html +=
+                '<div class="bvn-group-header">' +
+                '<span>' + escapeHtml(sTag) + '</span>' +
+                '<span class="bvn-group-header-count">' + (groupCounts[sTag] || 0) + ' bài</span>' +
+                '</div>';
+            }
+            html += renderPickerRowHtml(asg);
+          });
+          subtaskChipsRow.innerHTML = html;
+        } else {
+          subtaskChipsRow.innerHTML = filteredAssignments.map(renderPickerRowHtml).join('');
+        }
+
+        subtaskChipsRow.querySelectorAll('[data-subtask-id]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            const pickedId = btn.getAttribute('data-subtask-id');
+            if (!pickedId || pickedId === ui.selectedAssignmentId) return;
+            selectHomeworkAssignment(pickedId);
           });
         });
       } else {
-        subtaskChipsRow.style.display = 'none';
+        subtaskChipsRow.classList.remove('is-scrollable');
+        subtaskChipsRow.style.display = 'flex';
+        subtaskChipsRow.innerHTML =
+          '<div class="bvn-picker-empty">Hiện chưa có bài tập về nhà nào được giao cho lớp của em.</div>';
       }
     }
 
-    // Cập nhật câu text tóm tắt
+    // Cập nhật tóm tắt trạng thái BVN dễ nhìn ở góc phải header
     const summaryText = document.getElementById('student-session-summary-text');
     if (summaryText) {
-      if (ui.selectedHomeworkSession === 'all') {
-        summaryText.textContent = 'Toàn bộ ' + studentAssignments.length + ' bài tập về nhà (BVN)';
+      summaryText.classList.toggle('is-pending', todoAssignments.length > 0);
+      if (orderedAssignments.length === 0) {
+        summaryText.textContent = 'Chưa có BVN';
+      } else if (todoAssignments.length > 0 && activeFilter === 'todo') {
+        summaryText.textContent = todoAssignments.length + ' bài cần làm / nộp lại';
+      } else if (activeFilter === 'all') {
+        summaryText.textContent = todoAssignments.length > 0
+          ? ('Tất cả ' + orderedAssignments.length + ' BVN • ' + todoAssignments.length + ' cần làm')
+          : ('Đã nộp đủ ' + orderedAssignments.length + ' BVN');
       } else {
-        summaryText.textContent = 'Đang xem ' + ui.selectedHomeworkSession + ' (' + filteredAssignments.length + ' BVN)';
+        const curStats = sessionStats[activeFilter] || { total: filteredAssignments.length, todo: 0 };
+        summaryText.textContent = curStats.todo > 0
+          ? (activeFilter + ' • ' + curStats.todo + '/' + curStats.total + ' bài chưa xong')
+          : (activeFilter + ' • Đã nộp ' + curStats.total + ' bài');
       }
     }
 
@@ -690,18 +922,7 @@
       selectEl.innerHTML = filteredAssignments.length > 0
         ? filteredAssignments
             .map(function (asg) {
-              const attempts = getSubmissionAttempts(asg.assignment_id, student.student_id);
-              const sub = attempts.length ? attempts[attempts.length - 1] : null;
-              const attNum = sub ? Math.max(attempts.length, Number(sub.attempt_number || 1) || 1) : 0;
-              const attPrefix = attNum > 1 ? ('Lần ' + attNum + ' • ') : '';
-              let statusLabel = 'Chưa nộp';
-              if (sub && sub.status === 'resubmit_required') {
-                statusLabel = attPrefix + 'Cô yêu cầu nộp lại' + (sub.score !== '' && sub.score !== undefined && sub.score !== null ? (' • ' + sub.score + '/10') : '');
-              } else if (sub && sub.status === 'graded') {
-                statusLabel = attPrefix + 'Đã chấm: ' + sub.score + (asg.require_media === 'practice' ? 'đ' : '/10');
-              } else if (sub) {
-                statusLabel = attPrefix + 'Đã nộp • Chờ phản hồi GV';
-              }
+              const st = statusById[asg.assignment_id] || getAssignmentStatusInfo(asg, stuId);
               const selected = asg.assignment_id === ui.selectedAssignmentId ? ' selected' : '';
               return (
                 '<option value="' +
@@ -709,7 +930,7 @@
                 '"' +
                 selected +
                 '>' +
-                escapeHtml('[' + (asg.session_tag || 'Buổi 1') + '] ' + asg.title + ' (' + statusLabel + ')') +
+                escapeHtml('[' + getAssignmentSessionTag(asg) + '] ' + asg.title + ' (' + st.selectLabel + ')') +
                 '</option>'
               );
             })
@@ -1232,7 +1453,8 @@
 
     syncStudentSortIndicators('data-student-bvn-sort', ui.bvnSummarySort);
 
-    const sortedAssignments = sortStudentRows(studentAssignments, ui.bvnSummarySort, {
+    const orderedDefaultAssignments = sortAssignmentsNewestSessionFirst(studentAssignments);
+    const sortedAssignments = sortStudentRows(orderedDefaultAssignments, ui.bvnSummarySort, {
       getTitle: function (asg) {
         return (asg.lesson_tag ? asg.lesson_tag + ' ' : '') + (asg.title || '');
       },
@@ -1413,18 +1635,7 @@
         const asgId = btn.getAttribute('data-select-hw-row');
         if (!asgId) return;
         const targetAsg = state.assignments.find(function (a) { return a.assignment_id === asgId; });
-        if (targetAsg && targetAsg.session_tag) {
-          ui.selectedHomeworkSession = targetAsg.session_tag;
-        }
-        ui.selectedAssignmentId = asgId;
-        ui.selectedAttemptSubId = null;
-        ui.resubmitExpandedAsgId = null;
-        ui.dismissedAutoResubmitAsgId = null;
-        ui.pendingMedia = null;
-        const noteAreaEl = document.getElementById('student-note-textarea');
-        if (noteAreaEl) noteAreaEl.value = '';
-        renderPendingMediaPreview();
-        renderHomeworkSection();
+        selectHomeworkAssignment(asgId, targetAsg ? getAssignmentSessionTag(targetAsg) : undefined);
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
     });
@@ -1513,17 +1724,7 @@
     const selectEl = document.getElementById('student-assignment-select');
     if (selectEl) {
       selectEl.addEventListener('change', function () {
-        ui.selectedAssignmentId = selectEl.value;
-        ui.selectedAttemptSubId = null;
-        ui.resubmitExpandedAsgId = null;
-        ui.dismissedAutoResubmitAsgId = null;
-        ui.pendingMedia = null;
-        const noteAreaEl = document.getElementById('student-note-textarea');
-        if (noteAreaEl) noteAreaEl.value = '';
-        const statusText = document.getElementById('student-rec-status-text');
-        if (statusText) statusText.textContent = 'Sẵn sàng thu âm hoặc chọn file';
-        renderPendingMediaPreview();
-        renderHomeworkSection();
+        selectHomeworkAssignment(selectEl.value);
       });
     }
 
@@ -1913,6 +2114,9 @@
           ui.resubmitExpandedAsgId = null;
           ui.dismissedAutoResubmitAsgId = null;
           ui.selectedAttemptSubId = submissionRecord.submission_id;
+          if (activeAsg && (ui.selectedHomeworkSession === 'auto' || ui.selectedHomeworkSession === 'todo')) {
+            ui.selectedHomeworkSession = getAssignmentSessionTag(activeAsg);
+          }
           if (noteArea) noteArea.value = '';
           if (fileInput) fileInput.value = '';
           if (imageInput) imageInput.value = '';
