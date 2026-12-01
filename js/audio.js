@@ -5,6 +5,7 @@
 
 window.StudySnapAudio = (function () {
   let activeRecorder = null;
+  let isProcessingRecording = false;
   let recordedChunks = [];
   let timerInterval = null;
   let startTime = 0;
@@ -2088,15 +2089,21 @@ window.StudySnapAudio = (function () {
   async function startRecording(onTick, onComplete, onError) {
     try {
       pauseAllExcept(null);
+      if (isProcessingRecording) {
+        if (typeof onError === 'function') {
+          onError('Hệ thống đang xử lý bản thu trước đó, vui lòng đợi 1–2 giây rồi thử lại.');
+        }
+        return;
+      }
+      if (activeRecorder && activeRecorder.state !== 'inactive') {
+        if (typeof onError === 'function') {
+          onError('Đang ghi âm ở một mục khác — vui lòng bấm Dừng trước khi ghi câu tiếp theo.');
+        }
+        return;
+      }
       if (timerInterval) {
         clearInterval(timerInterval);
         timerInterval = null;
-      }
-      if (activeRecorder && activeRecorder.state !== 'inactive') {
-        try {
-          activeRecorder.onstop = null;
-          activeRecorder.stop();
-        } catch (stopErr) {}
       }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error('Trình duyệt hiện tại không hỗ trợ thu âm trực tiếp. Vui lòng chọn tải file lên.');
@@ -2115,7 +2122,8 @@ window.StudySnapAudio = (function () {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
 
-      recordedChunks = [];
+      const sessionChunks = [];
+      recordedChunks = sessionChunks;
       let recordedChunkBytes = 0;
       let mimeType = 'audio/webm';
       if (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') {
@@ -2130,64 +2138,85 @@ window.StudySnapAudio = (function () {
         mimeType: mimeType,
         audioBitsPerSecond: 96000
       };
+      let sessionRecorder = null;
       try {
-        activeRecorder = new MediaRecorder(stream, recorderOptions);
+        sessionRecorder = new MediaRecorder(stream, recorderOptions);
       } catch (optErr) {
         try {
-          activeRecorder = new MediaRecorder(stream, { audioBitsPerSecond: 64000 });
+          sessionRecorder = new MediaRecorder(stream, { audioBitsPerSecond: 64000 });
         } catch (fallbackErr) {
-          activeRecorder = new MediaRecorder(stream);
+          sessionRecorder = new MediaRecorder(stream);
         }
       }
-      activeRecorder.ondataavailable = function (e) {
+      activeRecorder = sessionRecorder;
+      sessionRecorder.ondataavailable = function (e) {
         if (e.data && e.data.size > 0) {
-          recordedChunks.push(e.data);
+          sessionChunks.push(e.data);
           recordedChunkBytes += e.data.size;
         }
       };
 
-      activeRecorder.onstop = async function () {
-        clearInterval(timerInterval);
-        const elapsedSeconds = Math.max(1, Math.round((Date.now() - startTime) / 1000));
-        const actualMime = (activeRecorder && activeRecorder.mimeType) || mimeType || 'audio/webm';
-        const rawBlob = new Blob(recordedChunks, { type: actualMime });
+      const sessionStartTime = Date.now();
+      startTime = sessionStartTime;
+
+      sessionRecorder.onstop = async function () {
+        isProcessingRecording = true;
+        if (timerInterval) {
+          clearInterval(timerInterval);
+          timerInterval = null;
+        }
+        const elapsedSeconds = Math.max(1, Math.round((Date.now() - sessionStartTime) / 1000));
+        const actualMime = (sessionRecorder && sessionRecorder.mimeType) || mimeType || 'audio/webm';
+        if (activeRecorder === sessionRecorder) {
+          activeRecorder = null;
+        }
+        const rawBlob = new Blob(sessionChunks, { type: actualMime });
 
         stream.getTracks().forEach(function (track) {
           track.stop();
         });
 
         if (!rawBlob || rawBlob.size < 128) {
+          isProcessingRecording = false;
           if (typeof onError === 'function') {
             onError('Bản thu chưa ghi nhận được âm thanh (tệp trống ' + (rawBlob ? rawBlob.size : 0) + ' bytes). Em hãy kiểm tra Micro hoặc chọn Tải file ghi âm/video từ máy.');
           }
           return;
         }
 
-        const processed = await processRecordedAudioBlob(rawBlob, elapsedSeconds);
-        const finalBlob = processed.blob || rawBlob;
+        let processed;
+        try {
+          processed = await processRecordedAudioBlob(rawBlob, elapsedSeconds);
+        } catch (procErr) {
+          processed = { blob: rawBlob, durationSec: elapsedSeconds, trimmedSeconds: 0, enhanced: false };
+        }
+        const finalBlob = (processed && processed.blob) || rawBlob;
         if (!finalBlob || finalBlob.size < 128) {
+          isProcessingRecording = false;
           if (typeof onError === 'function') {
             onError('Dữ liệu bản thu bị lỗi hoặc quá ngắn. Em hãy thử thu lại hoặc tải file từ máy nhé!');
           }
           return;
         }
-        const durationText = formatDuration(processed.durationSec || elapsedSeconds);
+        const durationText = formatDuration((processed && processed.durationSec) || elapsedSeconds);
 
         const reader = new FileReader();
         reader.onloadend = function () {
+          isProcessingRecording = false;
           if (typeof onComplete === 'function') {
             onComplete({
               dataUrl: reader.result,
               mimeType: finalBlob.type || mimeType || 'audio/wav',
               duration: durationText,
               rawDuration: formatDuration(elapsedSeconds),
-              trimmedSeconds: processed.trimmedSeconds || 0,
-              enhanced: Boolean(processed.enhanced),
+              trimmedSeconds: (processed && processed.trimmedSeconds) || 0,
+              enhanced: Boolean(processed && processed.enhanced),
               sizeKB: Math.round(finalBlob.size / 1024)
             });
           }
         };
         reader.onerror = function () {
+          isProcessingRecording = false;
           if (typeof onError === 'function') {
             onError('Không thể đọc dữ liệu bản thu âm vừa tạo.');
           }
@@ -2195,18 +2224,17 @@ window.StudySnapAudio = (function () {
         reader.readAsDataURL(finalBlob);
       };
 
-      startTime = Date.now();
       try {
-        activeRecorder.start(1000);
+        sessionRecorder.start(1000);
       } catch (recStartErr) {
-        activeRecorder.start();
+        sessionRecorder.start();
       }
 
       if (typeof onTick === 'function') {
         onTick('00:00');
       }
       timerInterval = setInterval(function () {
-        const elapsed = Math.floor((Date.now() - startTime) / 1000);
+        const elapsed = Math.floor((Date.now() - sessionStartTime) / 1000);
         if (typeof onTick === 'function') {
           const tracks = typeof stream.getAudioTracks === 'function' ? stream.getAudioTracks() : [];
           const allMutedOrEnded = tracks.length > 0 && tracks.every(function (t) {
@@ -2217,6 +2245,7 @@ window.StudySnapAudio = (function () {
         }
       }, 500);
     } catch (err) {
+      isProcessingRecording = false;
       if (typeof onError === 'function') {
         onError(err && err.message ? err.message : 'Không thể truy cập Microphone.');
       }
@@ -2225,10 +2254,19 @@ window.StudySnapAudio = (function () {
 
   function stopRecording() {
     if (activeRecorder && activeRecorder.state !== 'inactive') {
-      activeRecorder.stop();
-      return true;
+      isProcessingRecording = true;
+      try {
+        activeRecorder.stop();
+        return true;
+      } catch (stopErr) {
+        isProcessingRecording = false;
+      }
     }
     return false;
+  }
+
+  function isRecordingOrProcessing() {
+    return Boolean((activeRecorder && activeRecorder.state !== 'inactive') || isProcessingRecording);
   }
 
   function inferUploadedMediaMeta(file) {
@@ -3251,7 +3289,17 @@ window.StudySnapAudio = (function () {
           req.onsuccess = function () {
             const items = Array.isArray(req.result) ? req.result : [];
             items.sort(function (a, b) { return (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0); });
-            memList = items.slice(0, maxItems);
+            const isProtected = function (it) {
+              return it && (it.status === 'pending_upload' || it.status === 'backup_only');
+            };
+            const hardCap = Math.max(maxItems, 150);
+            const kept = [];
+            for (let i = 0; i < items.length && kept.length < hardCap; i++) {
+              if (kept.length < maxItems || isProtected(items[i])) {
+                kept.push(items[i]);
+              }
+            }
+            memList = kept;
             loaded = true;
             resolve(memList.slice());
           };
@@ -3306,8 +3354,31 @@ window.StudySnapAudio = (function () {
       const createdLabel = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ' · ' + pad2(d.getDate()) + '/' + pad2(d.getMonth() + 1);
       const entry = normalizeEntryFn(rawEntry, nowMs, createdLabel);
       memList = [entry].concat(memList.filter(function (x) { return x && x.id !== entry.id; }));
-      const removed = memList.slice(maxItems);
-      memList = memList.slice(0, maxItems);
+      let removed = [];
+      if (memList.length > maxItems) {
+        const isProtectedStatus = function (st) {
+          return st === 'pending_upload' || st === 'backup_only';
+        };
+        const kept = [];
+        const evictableIds = [];
+        for (let i = 0; i < memList.length; i++) {
+          const item = memList[i];
+          if (kept.length < maxItems || isProtectedStatus(item.status)) {
+            kept.push(item);
+          } else {
+            evictableIds.push(item.id);
+          }
+        }
+        // Only trim oldest evictable entries first; hard cap only above 150 items
+        const hardCap = Math.max(maxItems, 150);
+        if (kept.length > hardCap) {
+          removed = kept.slice(hardCap);
+          memList = kept.slice(0, hardCap);
+        } else {
+          removed = memList.filter(function (x) { return evictableIds.indexOf(x.id) >= 0; });
+          memList = kept;
+        }
+      }
       await persistItem(entry);
       if (removed.length) {
         await deleteIdsFromDb(removed.map(function (r) { return r.id; }));
@@ -3388,7 +3459,7 @@ window.StudySnapAudio = (function () {
   const practiceAudioBackupStore = createIndexedDbTakeStore(
     'studysnap_practice_audio_backup_v1',
     'clips',
-    20,
+    80,
     function (rawEntry, nowMs, createdLabel) {
       return {
         id: String(rawEntry.id || ('PA_' + nowMs + '_' + Math.random().toString(36).slice(2, 6).toUpperCase())),
@@ -3416,6 +3487,7 @@ window.StudySnapAudio = (function () {
   return {
     startRecording: startRecording,
     stopRecording: stopRecording,
+    isRecordingOrProcessing: isRecordingOrProcessing,
     readUploadedMediaFile: readUploadedMediaFile,
     readUploadedImageFiles: readUploadedImageFiles,
     optimizeImageFile: optimizeImageFile,

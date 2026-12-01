@@ -1707,7 +1707,85 @@ window.StudySnapStore = (function () {
     localStorage.setItem(GAS_URL_KEY, (url || '').trim());
   }
 
-  function applyDeltaResponseToState(stateObj, payload, json) {
+  function mergeResolvedSectionsNonDestructive(targetEx, sourceSections, sentBeforeMap) {
+    if (!targetEx || !Array.isArray(targetEx.sections) || !Array.isArray(sourceSections)) return;
+    const srcSecMap = {};
+    sourceSections.forEach(function (sec) {
+      if (sec && sec.section_id) srcSecMap[sec.section_id] = sec;
+    });
+    targetEx.sections.forEach(function (sec) {
+      if (!sec || !sec.data) return;
+      const srcSec = srcSecMap[sec.section_id];
+      if (!srcSec || !srcSec.data) return;
+      ['audio_url', 'image_url'].forEach(function (field) {
+        const srcVal = String(srcSec.data[field] || '').trim();
+        const curVal = String(sec.data[field] || '').trim();
+        const sentKey = sec.section_id + ':' + field;
+        const sentBefore = sentBeforeMap && sentBeforeMap[sentKey] ? String(sentBeforeMap[sentKey]).trim() : '';
+        if (
+          srcVal &&
+          srcVal.indexOf('data:') !== 0 &&
+          (!curVal || (curVal.indexOf('data:') === 0 && (!sentBefore || curVal === sentBefore)))
+        ) {
+          sec.data[field] = srcVal;
+          if (field === 'audio_url') delete sec.data._audio_backup_id;
+        }
+      });
+      if (Array.isArray(sec.data.items) && Array.isArray(srcSec.data.items)) {
+        const srcItemMap = {};
+        srcSec.data.items.forEach(function (it) {
+          if (it && it.id) srcItemMap[it.id] = it;
+        });
+        sec.data.items.forEach(function (it) {
+          if (!it) return;
+          const srcIt = srcItemMap[it.id];
+          if (!srcIt) return;
+          ['audio_url', 'image_url'].forEach(function (field) {
+            const srcVal = String(srcIt[field] || '').trim();
+            const curVal = String(it[field] || '').trim();
+            const sentKey = sec.section_id + ':' + it.id + ':' + field;
+            const sentBefore = sentBeforeMap && sentBeforeMap[sentKey] ? String(sentBeforeMap[sentKey]).trim() : '';
+            if (
+              srcVal &&
+              srcVal.indexOf('data:') !== 0 &&
+              (!curVal || (curVal.indexOf('data:') === 0 && (!sentBefore || curVal === sentBefore)))
+            ) {
+              it[field] = srcVal;
+              if (field === 'audio_url') delete it._audio_backup_id;
+            }
+          });
+        });
+      }
+    });
+  }
+
+  function applyResolvedMediaPairsToPracticeEx(exObj, pairs) {
+    if (!exObj || !Array.isArray(exObj.sections) || !Array.isArray(pairs) || pairs.length === 0) return;
+    pairs.forEach(function (p) {
+      const sec = exObj.sections.find(function (s) {
+        return s && s.section_id === p.sectionId;
+      });
+      if (!sec || !sec.data) return;
+      let targetObj = sec.data;
+      if (p.itemId) {
+        if (!Array.isArray(sec.data.items)) return;
+        targetObj = sec.data.items.find(function (it) {
+          return it && it.id === p.itemId;
+        });
+        if (!targetObj) return;
+      }
+      const field = p.field || 'audio_url';
+      const curVal = String(targetObj[field] || '').trim();
+      if (!curVal || curVal === p.beforeDataUrl) {
+        targetObj[field] = p.afterUrl;
+        if (field === 'audio_url') {
+          delete targetObj._audio_backup_id;
+        }
+      }
+    });
+  }
+
+  function applyDeltaResponseToState(stateObj, payload, json, sentBeforeMap) {
     if (!stateObj || !json || !json.ok) return;
     const action = payload && payload.action ? String(payload.action) : '';
 
@@ -1862,7 +1940,13 @@ window.StudySnapStore = (function () {
         return e.exercise_id === pe.exercise_id;
       });
       if (foundEx) {
-        if (Array.isArray(pe.sections)) foundEx.sections = pe.sections;
+        if (Array.isArray(pe.sections)) {
+          if (!Array.isArray(foundEx.sections) || foundEx.sections.length === 0) {
+            foundEx.sections = pe.sections;
+          } else {
+            mergeResolvedSectionsNonDestructive(foundEx, pe.sections, sentBeforeMap);
+          }
+        }
         if (pe.updated_at) foundEx.updated_at = pe.updated_at;
         if (pe.title) foundEx.title = pe.title;
         if (pe.lesson_tag) foundEx.lesson_tag = pe.lesson_tag;
@@ -2683,13 +2767,17 @@ window.StudySnapStore = (function () {
       const exId = String(exClone.exercise_id || ('EX_' + Date.now()));
       const hasGasBridge = Boolean(getGasUrl());
       const uploadTasks = [];
+      const sentBeforeMap = {};
 
       if (Array.isArray(exClone.sections)) {
         exClone.sections.forEach(function (sec, sIdx) {
           if (!sec || !sec.data) return;
           const secPrefix = exId + '_' + (sec.section_id || ('listen_' + (sIdx + 1)));
           if (typeof sec.data.audio_url === 'string' && sec.data.audio_url.indexOf('data:') === 0) {
+            sentBeforeMap[sec.section_id + ':audio_url'] = sec.data.audio_url;
             uploadTasks.push({
+              sectionId: sec.section_id,
+              itemId: '',
               target: sec.data,
               field: 'audio_url',
               dataUrl: sec.data.audio_url,
@@ -2702,7 +2790,10 @@ window.StudySnapStore = (function () {
             sec.data.image_url.indexOf('data:') === 0 &&
             (hasGasBridge || sec.data.image_url.length > 150000)
           ) {
+            sentBeforeMap[sec.section_id + ':image_url'] = sec.data.image_url;
             uploadTasks.push({
+              sectionId: sec.section_id,
+              itemId: '',
               target: sec.data,
               field: 'image_url',
               dataUrl: sec.data.image_url,
@@ -2713,7 +2804,10 @@ window.StudySnapStore = (function () {
           if (Array.isArray(sec.data.items)) {
             sec.data.items.forEach(function (item, qIdx) {
               if (item && typeof item.audio_url === 'string' && item.audio_url.indexOf('data:') === 0) {
+                sentBeforeMap[sec.section_id + ':' + item.id + ':audio_url'] = item.audio_url;
                 uploadTasks.push({
+                  sectionId: sec.section_id,
+                  itemId: item.id,
                   target: item,
                   field: 'audio_url',
                   dataUrl: item.audio_url,
@@ -2727,7 +2821,10 @@ window.StudySnapStore = (function () {
                 item.image_url.indexOf('data:') === 0 &&
                 (hasGasBridge || item.image_url.length > 150000)
               ) {
+                sentBeforeMap[sec.section_id + ':' + item.id + ':image_url'] = item.image_url;
                 uploadTasks.push({
+                  sectionId: sec.section_id,
+                  itemId: item.id,
                   target: item,
                   field: 'image_url',
                   dataUrl: item.image_url,
@@ -2742,6 +2839,21 @@ window.StudySnapStore = (function () {
 
       if (uploadTasks.length > 0) {
         const CONCURRENCY = 3;
+        const flushChunkPairs = function (pairsChunk) {
+          if (!pairsChunk || pairsChunk.length === 0) return;
+          if (exSource && exSource !== stateObj && Array.isArray(exSource.sections)) {
+            applyResolvedMediaPairsToPracticeEx(exSource, pairsChunk);
+          }
+          if (stateObj && Array.isArray(stateObj.practiceExercises)) {
+            const stateEx = stateObj.practiceExercises.find(function (e) {
+              return e && e.exercise_id === exClone.exercise_id;
+            });
+            if (stateEx) {
+              applyResolvedMediaPairsToPracticeEx(stateEx, pairsChunk);
+              saveState(stateObj);
+            }
+          }
+        };
         for (let i = 0; i < uploadTasks.length; i += CONCURRENCY) {
           const chunk = uploadTasks.slice(i, i + CONCURRENCY);
           const results = await Promise.all(
@@ -2754,27 +2866,31 @@ window.StudySnapStore = (function () {
               });
             })
           );
+          const succeededPairs = [];
+          let firstErrorRes = null;
           for (let j = 0; j < results.length; j++) {
             if (!results[j] || !results[j].ok || !results[j].media_url) {
-              return { errorResponse: results[j] || { ok: false, error: 'Lỗi tải tệp media lên Google Drive.' } };
+              if (!firstErrorRes) {
+                firstErrorRes = results[j] || { ok: false, error: 'Lỗi tải tệp media lên Google Drive.' };
+              }
+              continue;
             }
             const targetField = chunk[j].field || 'audio_url';
             if (targetField === 'audio_url') {
               cacheUploadedDriveMedia(results[j].media_url, chunk[j].dataUrl, chunk[j].prefix);
             }
             chunk[j].target[targetField] = results[j].media_url;
+            succeededPairs.push({
+              sectionId: chunk[j].sectionId,
+              itemId: chunk[j].itemId,
+              field: targetField,
+              beforeDataUrl: chunk[j].dataUrl,
+              afterUrl: results[j].media_url
+            });
           }
-        }
-        if (exSource && exSource !== stateObj && Array.isArray(exSource.sections)) {
-          exSource.sections = JSON.parse(JSON.stringify(exClone.sections));
-        }
-        if (!payloadCopy._skipStateOverwrite && stateObj && Array.isArray(stateObj.practiceExercises)) {
-          const idx = stateObj.practiceExercises.findIndex(function (e) {
-            return e.exercise_id === exClone.exercise_id;
-          });
-          if (idx >= 0) {
-            stateObj.practiceExercises[idx].sections = exClone.sections;
-            saveState(stateObj);
+          flushChunkPairs(succeededPairs);
+          if (firstErrorRes) {
+            return { errorResponse: firstErrorRes };
           }
         }
       }
@@ -2784,7 +2900,7 @@ window.StudySnapStore = (function () {
       } else {
         Object.assign(payloadCopy, exClone);
       }
-      return { payload: payloadCopy };
+      return { payload: payloadCopy, sentBeforeMap: sentBeforeMap };
     }
 
     return { payload: payloadCopy };
@@ -2860,7 +2976,7 @@ window.StudySnapStore = (function () {
               saveState(stateObj);
             }
           } else if (!skipStateOverwrite && act !== 'login' && act !== 'logout' && act !== 'changePassword') {
-            applyDeltaResponseToState(stateObj, cleanedPayload, json);
+            applyDeltaResponseToState(stateObj, cleanedPayload, json, prepared.sentBeforeMap);
           }
         }
         return json;

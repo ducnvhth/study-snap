@@ -579,14 +579,6 @@
       const existingIdx = state.practiceExercises.findIndex(function (e) {
         return e && e.exercise_id === exId;
       });
-      if (existingIdx >= 0) {
-        const serverMs = parseViDateTimeToMs(state.practiceExercises[existingIdx].created_at);
-        const backupMs = Number(rec.savedAt) || 0;
-        if (serverMs > 0 && backupMs > 0 && serverMs - backupMs > 5 * 60 * 1000) {
-          clearPracticeBackupFromLocal(exId);
-          return;
-        }
-      }
       const draftEx = JSON.parse(JSON.stringify(rec.exercise));
       if (window.StudySnapPracticeAudioBackup && Array.isArray(draftEx.sections)) {
         draftEx.sections.forEach(function (sec) {
@@ -612,15 +604,62 @@
         });
       }
 
+      let finalExToKeep = draftEx;
       if (existingIdx >= 0) {
-        state.practiceExercises[existingIdx] = draftEx;
+        const serverEx = state.practiceExercises[existingIdx];
+        const serverMs = parseViDateTimeToMs(serverEx.created_at);
+        const backupMs = Number(rec.savedAt) || 0;
+        if (serverMs > 0 && backupMs > 0 && serverMs - backupMs > 5 * 60 * 1000) {
+          // Only discard older backup if it has no un-uploaded audio missing on server
+          let rescuedAudioCount = 0;
+          const srvSecMap = {};
+          (serverEx.sections || []).forEach(function (s) {
+            if (s && s.section_id) srvSecMap[s.section_id] = s;
+          });
+          (draftEx.sections || []).forEach(function (dSec) {
+            if (!dSec || !dSec.data) return;
+            const sSec = srvSecMap[dSec.section_id];
+            if (!sSec || !sSec.data) return;
+            if (dSec.data.audio_url && String(dSec.data.audio_url).indexOf('data:') === 0 && !String(sSec.data.audio_url || '').trim()) {
+              sSec.data.audio_url = dSec.data.audio_url;
+              sSec.data.audio_duration = dSec.data.audio_duration || sSec.data.audio_duration;
+              if (dSec.data._audio_backup_id) sSec.data._audio_backup_id = dSec.data._audio_backup_id;
+              rescuedAudioCount++;
+            }
+            if (Array.isArray(dSec.data.items) && Array.isArray(sSec.data.items)) {
+              const sItemMap = {};
+              sSec.data.items.forEach(function (it) {
+                if (it && it.id) sItemMap[it.id] = it;
+              });
+              dSec.data.items.forEach(function (dIt) {
+                if (!dIt) return;
+                const sIt = sItemMap[dIt.id];
+                if (sIt && dIt.audio_url && String(dIt.audio_url).indexOf('data:') === 0 && !String(sIt.audio_url || '').trim()) {
+                  sIt.audio_url = dIt.audio_url;
+                  sIt.audio_duration = dIt.audio_duration || sIt.audio_duration;
+                  if (dIt._audio_backup_id) sIt._audio_backup_id = dIt._audio_backup_id;
+                  rescuedAudioCount++;
+                }
+              });
+            }
+          });
+          if (rescuedAudioCount === 0) {
+            clearPracticeBackupFromLocal(exId);
+            return;
+          }
+          finalExToKeep = serverEx;
+        }
+      }
+
+      if (existingIdx >= 0) {
+        state.practiceExercises[existingIdx] = finalExToKeep;
       } else {
-        state.practiceExercises.push(draftEx);
+        state.practiceExercises.push(finalExToKeep);
       }
       if (!ui.practiceDirtyMap) ui.practiceDirtyMap = {};
       ui.practiceDirtyMap[exId] = true;
       practiceRevisionMap[exId] = (practiceRevisionMap[exId] || 0) + 1;
-      hydratedIds.push(draftEx.title || exId);
+      hydratedIds.push(finalExToKeep.title || exId);
       syncKeys.push(exId);
       if ((Number(rec.savedAt) || 0) > newestTime) {
         newestTime = Number(rec.savedAt) || 0;
@@ -5053,13 +5092,21 @@
           : '<div style="font-size:0.8125rem;color:var(--muted);">Chưa có file âm thanh — bấm <strong>Tải file Audio</strong> (.mp3/.m4a/.wav...), <strong>Ghi âm trực tiếp</strong> hoặc dán đường dẫn audio vào ô bên dưới.</div>';
 
         const backupClips = window.StudySnapPracticeAudioBackup
-          ? window.StudySnapPracticeAudioBackup.listCached().filter(function (c) {
-              if (!c || !c.dataUrl) return false;
-              if (exId && c.exerciseId === exId) {
-                return c.targetKey === targetKey || c.status === 'backup_only';
-              }
-              return false;
-            }).slice(0, 6)
+          ? window.StudySnapPracticeAudioBackup.listCached()
+              .filter(function (c) {
+                if (!c || !c.dataUrl) return false;
+                if (exId && c.exerciseId === exId) {
+                  return c.targetKey === targetKey || c.status === 'backup_only' || c.status === 'pending_upload';
+                }
+                return false;
+              })
+              .sort(function (a, b) {
+                const aMatch = a.targetKey === targetKey ? 1 : 0;
+                const bMatch = b.targetKey === targetKey ? 1 : 0;
+                if (aMatch !== bMatch) return bMatch - aMatch;
+                return (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0);
+              })
+              .slice(0, 12)
           : [];
         const hasPendingBackup = backupClips.some(function (c) { return c.status === 'backup_only' || c.status === 'pending_upload'; });
         const backupDrawerHtml = backupClips.length > 0
@@ -5879,11 +5926,18 @@
         }
       }
 
+      const safeReRenderPracticeTab = function () {
+        if (window.StudySnapAudio && typeof window.StudySnapAudio.isRecordingOrProcessing === 'function' && window.StudySnapAudio.isRecordingOrProcessing()) {
+          return;
+        }
+        renderTeacherPracticeTab();
+      };
+
       const saveRes = await runWithLoading(
         (opts && opts.triggerBtn) || null,
         (opts && opts.btnLoadingText) || null,
         async function () {
-          return await window.StudySnapStore.savePracticeExercise(state, liveEx);
+          return await window.StudySnapStore.savePracticeExercise(state, liveEx, { skipStateOverwrite: true });
         },
         {
           title: resolved.loadingTitle,
@@ -5895,21 +5949,26 @@
         (state.practiceExercises || []).find(function (e) {
           return e.exercise_id === liveEx.exercise_id;
         }) || liveEx;
+      if (saveRes && saveRes.practiceExercise) {
+        mergeResolvedMediaUrlsIntoLiveExercise(latestEx, saveRes.practiceExercise);
+      }
       const verifiedTarget = resolveListeningAudioTarget(targetKey, latestEx);
       const savedUrl = verifiedTarget && verifiedTarget.targetObj ? String(verifiedTarget.targetObj.audio_url || '').trim() : '';
-      const hasSavedAudio = Boolean(savedUrl && savedUrl.indexOf('data:') !== 0);
+      const hasGasBridge = Boolean(window.StudySnapStore && window.StudySnapStore.getGasUrl && window.StudySnapStore.getGasUrl());
+      const hasUploadedRemoteAudio = Boolean(savedUrl && savedUrl.indexOf('data:') !== 0);
+      const audioPersistedOk = hasGasBridge ? hasUploadedRemoteAudio : Boolean(savedUrl);
 
-      if (saveRes && saveRes.ok === true && (hasSavedAudio || savedUrl)) {
-        if (verifiedTarget && verifiedTarget.targetObj && savedUrl.indexOf('data:') !== 0) {
+      if (saveRes && saveRes.ok === true && audioPersistedOk) {
+        if (verifiedTarget && verifiedTarget.targetObj && hasUploadedRemoteAudio) {
           delete verifiedTarget.targetObj._audio_backup_id;
         }
         if (backupClip && window.StudySnapPracticeAudioBackup) {
           await window.StudySnapPracticeAudioBackup.markStatus(backupClip.id, 'uploaded', {
-            remoteUrl: savedUrl.indexOf('data:') !== 0 ? savedUrl : ''
+            remoteUrl: hasUploadedRemoteAudio ? savedUrl : ''
           });
         }
         clearPracticeExerciseDirty(liveEx.exercise_id);
-        renderTeacherPracticeTab();
+        safeReRenderPracticeTab();
         showToast((opts && opts.successToast) || 'Đã tải lên và lưu file nghe!');
       } else {
         if (backupClip && window.StudySnapPracticeAudioBackup) {
@@ -5919,7 +5978,7 @@
         if (saveRes && saveRes.sessionExpired && typeof window.__ssNotifySessionExpiredSilent === 'function') {
           window.__ssNotifySessionExpiredSilent();
         }
-        renderTeacherPracticeTab();
+        safeReRenderPracticeTab();
         const errMsg =
           (saveRes && saveRes.error) ||
           (opts && opts.fallbackError) ||
@@ -6069,6 +6128,11 @@
           btn.setAttribute('data-recording', '0');
           if (labelSpan) labelSpan.textContent = 'Đang lọc tạp âm & cắt im lặng...';
           window.StudySnapAudio.stopRecording();
+          return;
+        }
+
+        if (window.StudySnapAudio && typeof window.StudySnapAudio.isRecordingOrProcessing === 'function' && window.StudySnapAudio.isRecordingOrProcessing()) {
+          showToast('Đang ghi âm hoặc xử lý bản thu ở câu khác — hãy bấm Dừng và đợi 1–2 giây rồi hãy ghi câu tiếp theo.');
           return;
         }
 
@@ -13342,7 +13406,7 @@
     }
     if (window.StudySnapPracticeAudioBackup && typeof window.StudySnapPracticeAudioBackup.loadAll === 'function') {
       window.StudySnapPracticeAudioBackup.loadAll().then(function () {
-        if (ui.activeTab === 'practice') {
+        if (ui.activeTab === 'practice' && !(window.StudySnapAudio && typeof window.StudySnapAudio.isRecordingOrProcessing === 'function' && window.StudySnapAudio.isRecordingOrProcessing())) {
           renderTeacherPracticeTab();
         }
       });
