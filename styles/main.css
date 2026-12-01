@@ -202,6 +202,7 @@ p {
 [style*="text-align:center"] p,
 .text-center p,
 .empty-state-panel p,
+.recycle-empty-state p,
 .ss-loading-card p {
   margin-left: auto;
   margin-right: auto;
@@ -7100,8 +7101,14 @@ body.ss-sync-locked .ss-api-status-chip {
   gap: 12px;
 }
 
+.recycle-modal-header > div:first-child {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
 .recycle-modal-subtitle {
   margin: 4px 0 0;
+  max-width: none;
   font-size: 0.875rem;
   color: var(--color-muted-foreground);
   line-height: 1.5;
@@ -7260,6 +7267,7 @@ body.ss-sync-locked .ss-api-status-chip {
 
 .recycle-item-subtitle {
   margin: 0 0 4px;
+  max-width: none;
   font-size: 0.84rem;
   color: var(--color-muted-foreground);
   line-height: 1.45;
@@ -7303,6 +7311,10 @@ body.ss-sync-locked .ss-api-status-chip {
 }
 
 .recycle-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   text-align: center;
   padding: 40px 20px;
   color: var(--color-muted-foreground);
@@ -7314,10 +7326,16 @@ body.ss-sync-locked .ss-api-status-chip {
 }
 
 .recycle-empty-title {
-  margin: 0 0 6px;
+  margin: 0 auto 6px;
+  max-width: 52ch;
   font-size: 1rem;
   font-weight: 800;
   color: var(--color-foreground);
+}
+
+.recycle-empty-state .recycle-item-subtitle {
+  margin: 0 auto;
+  max-width: 52ch;
 }
 
 .recycle-error-box {
