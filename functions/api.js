@@ -4396,7 +4396,7 @@ export async function handleApiRequest(request, env, ctx) {
       }
 
       const existing = await db
-        .prepare('SELECT submission_id, manual_grades_json FROM practice_submissions WHERE exercise_id = ? AND student_id = ? LIMIT 1')
+        .prepare('SELECT submission_id, answers_json, manual_grades_json FROM practice_submissions WHERE exercise_id = ? AND student_id = ? LIMIT 1')
         .bind(exerciseId, studentId)
         .first();
       const subId = existing && existing.submission_id ? String(existing.submission_id) : makeShortId('PRAC_SUB');
@@ -4410,6 +4410,14 @@ export async function handleApiRequest(request, env, ctx) {
       } catch (e) {
         answersObj = {};
       }
+      let prevAnswersObj = {};
+      try {
+        prevAnswersObj = existing && existing.answers_json
+          ? JSON.parse(existing.answers_json || '{}')
+          : {};
+      } catch (e) {
+        prevAnswersObj = {};
+      }
       let existingManual = {};
       try {
         existingManual = existing && existing.manual_grades_json
@@ -4419,7 +4427,26 @@ export async function handleApiRequest(request, env, ctx) {
         existingManual = {};
       }
 
-      const graded = gradePracticeSubmissionServer(exRow, answersObj, existingManual);
+      // Drop stale manual grades when a student retakes and changes or clears an answer
+      const prunedManual = {};
+      const parsedExSecs = parseJsonSafe(exRow.sections_json, []);
+      if (existingManual && typeof existingManual === 'object') {
+        parsedExSecs.forEach(function (sec) {
+          if (!sec || !sec.section_id || !sec.data || !Array.isArray(sec.data.items)) return;
+          const prevSecAns = (prevAnswersObj && prevAnswersObj[sec.section_id]) || {};
+          const nextSecAns = (answersObj && answersObj[sec.section_id]) || {};
+          sec.data.items.forEach(function (it) {
+            if (!it || !it.id || !existingManual[it.id]) return;
+            const prevAnsStr = String(prevSecAns[it.id] || '').trim();
+            const nextAnsStr = String(nextSecAns[it.id] || '').trim();
+            if (nextAnsStr && nextAnsStr === prevAnsStr) {
+              prunedManual[it.id] = existingManual[it.id];
+            }
+          });
+        });
+      }
+
+      const graded = gradePracticeSubmissionServer(exRow, answersObj, prunedManual);
       const answersJson = JSON.stringify(answersObj || {});
 
       await db

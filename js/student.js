@@ -80,6 +80,7 @@
     selectedTargetBlank: null,
     matchingShuffledRight: {},
     practiceViewingResult: false,
+    practiceRetakingMap: {},
     practiceSummaryFilter: 'all',
     practiceSummarySort: 'default',
     bvnSummarySort: 'default',
@@ -2288,32 +2289,56 @@
     }) || null;
   }
 
+  function resetPracticeInteractionSelections() {
+    ui.selectedMatchingLeft = null;
+    ui.selectedWordBankChip = null;
+    ui.selectedTargetBlank = null;
+    ui.matchingShuffledRight = {};
+  }
+
   function loadPracticeDraftOrInit(exercise) {
     if (!exercise) return;
-    const existingSub = findStudentPracticeSubmission(exercise.exercise_id);
-    if (existingSub && !ui.practiceViewingResult && Object.keys(ui.practiceAnswers).length === 0) {
-      ui.practiceAnswers = JSON.parse(JSON.stringify(existingSub.answers || {}));
-      ui.practiceViewingResult = true;
+    const exId = exercise.exercise_id;
+    const existingSub = findStudentPracticeSubmission(exId);
+    const isRetaking = Boolean(ui.practiceRetakingMap && ui.practiceRetakingMap[exId]);
+
+    if (ui.practiceViewingResult) {
+      if (existingSub && Object.keys(ui.practiceAnswers).length === 0) {
+        ui.practiceAnswers = JSON.parse(JSON.stringify(existingSub.answers || {}));
+      }
       return;
     }
 
     if (Object.keys(ui.practiceAnswers).length > 0) return;
 
     try {
-      const raw = localStorage.getItem(getPracticeDraftKey(exercise.exercise_id));
+      const raw = localStorage.getItem(getPracticeDraftKey(exId));
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.answers) {
-          ui.practiceAnswers = parsed.answers;
-          const draftText = document.getElementById('student-draft-text');
-          if (draftText && parsed.updatedAt) {
-            draftText.textContent = 'Đã nạp bản nháp (' + parsed.updatedAt + ')';
+          const hasAnswers = Object.keys(parsed.answers).length > 0;
+          if (!existingSub || parsed.isRetake === true || isRetaking) {
+            ui.practiceAnswers = parsed.answers;
+            if (existingSub && parsed.isRetake === true) {
+              if (!ui.practiceRetakingMap) ui.practiceRetakingMap = {};
+              ui.practiceRetakingMap[exId] = true;
+            }
+            const draftText = document.getElementById('student-draft-text');
+            if (draftText && parsed.updatedAt && hasAnswers) {
+              draftText.textContent = 'Đã nạp bản nháp (' + parsed.updatedAt + ')';
+            }
+            return;
           }
-          return;
         }
       }
     } catch (e) {
       // ignore
+    }
+
+    if (existingSub && !isRetaking) {
+      ui.practiceAnswers = JSON.parse(JSON.stringify(existingSub.answers || {}));
+      ui.practiceViewingResult = true;
+      return;
     }
 
     ui.practiceAnswers = {};
@@ -2322,12 +2347,16 @@
   function savePracticeDraft() {
     const exercise = getActiveExercise();
     if (!exercise) return;
-    const student = getActiveStudent();
+    const existingSub = findStudentPracticeSubmission(exercise.exercise_id);
     const timeStr = new Date().toLocaleTimeString('vi-VN');
     try {
       localStorage.setItem(
         getPracticeDraftKey(exercise.exercise_id),
-        JSON.stringify({ answers: ui.practiceAnswers, updatedAt: timeStr })
+        JSON.stringify({
+          answers: ui.practiceAnswers,
+          updatedAt: timeStr,
+          isRetake: Boolean(existingSub)
+        })
       );
     } catch (e) {
       // ignore
@@ -4311,8 +4340,11 @@
             'Em có chắc muốn làm lại bài tập này từ đầu không? Bài làm cũ sẽ được ghi đè bằng điểm số mới sau khi nộp.'
           )
         ) {
+          if (!ui.practiceRetakingMap) ui.practiceRetakingMap = {};
+          ui.practiceRetakingMap[exercise.exercise_id] = true;
           ui.practiceViewingResult = false;
           ui.practiceAnswers = {};
+          resetPracticeInteractionSelections();
           try {
             localStorage.removeItem(getPracticeDraftKey(exercise.exercise_id));
           } catch (e) {
@@ -4363,13 +4395,12 @@
           ui.selectedExerciseId = exId;
           const existingSub = findStudentPracticeSubmission(exId);
           if (existingSub) {
+            if (ui.practiceRetakingMap) delete ui.practiceRetakingMap[exId];
             ui.practiceAnswers = JSON.parse(JSON.stringify(existingSub.answers || {}));
             ui.practiceViewingResult = true;
           } else {
             ui.practiceAnswers = {};
-            ui.selectedMatchingLeft = null;
-            ui.selectedWordBankChip = null;
-            ui.selectedTargetBlank = null;
+            resetPracticeInteractionSelections();
             ui.practiceViewingResult = false;
           }
           renderStudentHeaderAndStats();
@@ -4394,10 +4425,14 @@
             'Làm lại từ đầu sẽ xóa toàn bộ câu trả lời đang làm dở của bài tập này. Em có chắc không?'
           )
         ) {
+          const hasSubmitted = Boolean(findStudentPracticeSubmission(exercise.exercise_id));
+          if (hasSubmitted) {
+            if (!ui.practiceRetakingMap) ui.practiceRetakingMap = {};
+            ui.practiceRetakingMap[exercise.exercise_id] = true;
+          }
+          ui.practiceViewingResult = false;
           ui.practiceAnswers = {};
-          ui.selectedMatchingLeft = null;
-          ui.selectedWordBankChip = null;
-          ui.selectedTargetBlank = null;
+          resetPracticeInteractionSelections();
           try {
             localStorage.removeItem(getPracticeDraftKey(exercise.exercise_id));
           } catch (e) {
@@ -4430,9 +4465,20 @@
         }
 
         // --- AUTOMATIC GRADING FOR ALL 5 SECTIONS ---
+        const prevSub = findStudentPracticeSubmission(exercise.exercise_id);
+        const retainedManualGrades = {};
         let totalEarnedScore = 0;
         const sectionScores = {};
         let hasManualQuestions = false;
+
+        const canReusePrevManualGrade = function (secId, itemId, currentAnswer) {
+          if (!prevSub || !prevSub.manual_grades || !prevSub.manual_grades[itemId]) return null;
+          const cleanCurr = String(currentAnswer || '').trim();
+          const prevSecAns = (prevSub.answers && prevSub.answers[secId]) || {};
+          const cleanPrev = String(prevSecAns[itemId] || '').trim();
+          if (!cleanCurr || cleanCurr !== cleanPrev) return null;
+          return prevSub.manual_grades[itemId];
+        };
 
         (exercise.sections || []).forEach(function (sec) {
           const secAns = ui.practiceAnswers[sec.section_id] || {};
@@ -4499,14 +4545,10 @@
                 }
               } else if (item.mode === 'manual') {
                 hasManualQuestions = true;
-                // Preserved score if already graded previously
-                const existingSub = findStudentPracticeSubmission(exercise.exercise_id);
-                if (
-                  existingSub &&
-                  existingSub.manual_grades &&
-                  existingSub.manual_grades[item.id]
-                ) {
-                  secScore += Math.min(pts, Math.max(0, Number(existingSub.manual_grades[item.id].score || 0)));
+                const reused = canReusePrevManualGrade(sec.section_id, item.id, userVal);
+                if (reused) {
+                  retainedManualGrades[item.id] = reused;
+                  secScore += Math.min(pts, Math.max(0, Number(reused.score || 0)));
                 }
               }
             });
@@ -4523,13 +4565,10 @@
                 }
               } else {
                 hasManualQuestions = true;
-                const existingSub = findStudentPracticeSubmission(exercise.exercise_id);
-                if (
-                  existingSub &&
-                  existingSub.manual_grades &&
-                  existingSub.manual_grades[item.id]
-                ) {
-                  secScore += Math.min(pts, Math.max(0, Number(existingSub.manual_grades[item.id].score || 0)));
+                const reused = canReusePrevManualGrade(sec.section_id, item.id, userVal);
+                if (reused) {
+                  retainedManualGrades[item.id] = reused;
+                  secScore += Math.min(pts, Math.max(0, Number(reused.score || 0)));
                 }
               }
             });
@@ -4559,7 +4598,7 @@
           submitted_at: new Date().toLocaleString('vi-VN'),
           section_scores: sectionScores,
           answers: JSON.parse(JSON.stringify(ui.practiceAnswers)),
-          manual_grades: {},
+          manual_grades: retainedManualGrades,
           status: hasManualQuestions ? 'pending_manual' : 'graded'
         };
 
@@ -4591,6 +4630,7 @@
             // ignore
           }
 
+          if (ui.practiceRetakingMap) delete ui.practiceRetakingMap[exercise.exercise_id];
           ui.practiceViewingResult = true;
           const finalSub = findStudentPracticeSubmission(exercise.exercise_id) || newSubmission;
           showToast(
