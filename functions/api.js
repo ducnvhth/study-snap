@@ -4502,30 +4502,67 @@ export async function handleApiRequest(request, env, ctx) {
       if (!existing) {
         return await mutate({ practiceSubmission: null });
       }
-      const nextScore = payload.total_score !== undefined ? Number(payload.total_score) : Number(existing.total_score || 0);
+      const exRow = await db
+        .prepare('SELECT exercise_id, total_score, thresholds_json, sections_json FROM practice_exercises WHERE TRIM(exercise_id) = ? LIMIT 1')
+        .bind(String(existing.exercise_id || '').trim())
+        .first();
+      const exSections = exRow ? parseJsonSafe(exRow.sections_json, []) : [];
+      const exThresholds = exRow ? parseJsonSafe(exRow.thresholds_json, {}) : {};
+      const resolvedMaxScore = (exRow && Number(exRow.total_score)) || Number(existing.max_score || 35) || 35;
+
+      let nextScore = payload.total_score !== undefined ? Number(payload.total_score) : Number(existing.total_score || 0);
       const rawNextRating = payload.rating && typeof payload.rating === 'object' && payload.rating.key
         ? payload.rating.key
         : payload.rating;
-      const nextRatingStr = String(rawNextRating || existing.rating || '').trim();
-      const nextRating = nextRatingStr === '[object Object]' ? '' : nextRatingStr;
       const nextManualGrades =
         typeof payload.manual_grades === 'object'
           ? JSON.stringify(payload.manual_grades)
           : String(payload.manual_grades_json || existing.manual_grades_json || '{}');
-      const nextSectionScores =
+      let sectionScoresObj =
         typeof payload.section_scores === 'object' && payload.section_scores !== null
-          ? JSON.stringify(payload.section_scores)
-          : (typeof payload.section_scores_json === 'string' && payload.section_scores_json
-            ? payload.section_scores_json
-            : String(existing.section_scores_json || '{}'));
+          ? Object.assign({}, payload.section_scores)
+          : parseJsonSafe(payload.section_scores_json || existing.section_scores_json, {});
+
+      if (exSections.length > 0 && sectionScoresObj && typeof sectionScoresObj === 'object') {
+        const validSecIds = new Set(exSections.map(function (s) { return s && s.section_id; }).filter(Boolean));
+        const cleanedScores = {};
+        let sumValid = 0;
+        let droppedAny = false;
+        Object.keys(sectionScoresObj).forEach(function (k) {
+          if (validSecIds.has(k)) {
+            cleanedScores[k] = sectionScoresObj[k];
+            sumValid += Number(sectionScoresObj[k] || 0);
+          } else {
+            droppedAny = true;
+          }
+        });
+        if (droppedAny) {
+          sectionScoresObj = cleanedScores;
+          nextScore = Math.round(sumValid * 10) / 10;
+        }
+      }
+
+      const rawRatingClean = String(rawNextRating || '').trim();
+      const nextRating =
+        rawRatingClean && rawRatingClean !== '[object Object]' && !exRow
+          ? rawRatingClean
+          : calculateRatingServer(nextScore, exThresholds, resolvedMaxScore);
+      const nextSectionScoresJson = JSON.stringify(sectionScoresObj || {});
 
       await db
-        .prepare("UPDATE practice_submissions SET total_score = ?, rating = ?, section_scores_json = ?, manual_grades_json = ?, status = 'graded' WHERE submission_id = ?")
-        .bind(nextScore, nextRating, nextSectionScores, nextManualGrades, subId)
+        .prepare("UPDATE practice_submissions SET total_score = ?, max_score = ?, rating = ?, section_scores_json = ?, manual_grades_json = ?, status = 'graded' WHERE submission_id = ?")
+        .bind(nextScore, resolvedMaxScore, nextRating, nextSectionScoresJson, nextManualGrades, subId)
         .run();
 
       return await mutate({
-        practiceSubmission: { submission_id: subId, status: 'graded', total_score: nextScore }
+        practiceSubmission: {
+          submission_id: subId,
+          status: 'graded',
+          total_score: nextScore,
+          max_score: resolvedMaxScore,
+          rating: nextRating,
+          section_scores: sectionScoresObj
+        }
       });
     }
 
@@ -4630,6 +4667,86 @@ export async function handleApiRequest(request, env, ctx) {
           .prepare("UPDATE assignments SET title = ?, lesson_tag = ? WHERE TRIM(exercise_id) = ? AND (TRIM(require_media) = 'practice' OR TRIM(require_media) = '')")
           .bind(formattedAsgTitle, cleanTag, exId)
       );
+
+      // Reconcile existing submissions whenever sections/scores/thresholds change so all students share consistent max_score & valid section scores
+      const reconciledSubsOut = [];
+      const existingSubsRes = await db
+        .prepare('SELECT * FROM practice_submissions WHERE TRIM(exercise_id) = ?')
+        .bind(exId)
+        .all();
+      const existingSubsList = existingSubsRes && Array.isArray(existingSubsRes.results) ? existingSubsRes.results : [];
+      if (existingSubsList.length > 0) {
+        const prevSectionsArr = prevEx ? parseJsonSafe(prevEx.sections_json, []) : [];
+        const nextSectionsArr = parseJsonSafe(sectionsJson, []);
+        const nextThresholdsObj = parseJsonSafe(thresholdsJson, {});
+        const prevSecById = {};
+        prevSectionsArr.forEach(function (ps) {
+          if (ps && ps.section_id) prevSecById[ps.section_id] = ps;
+        });
+
+        existingSubsList.forEach(function (subRow) {
+          const oldScores = parseJsonSafe(subRow.section_scores_json, {});
+          const subAnswers = parseJsonSafe(subRow.answers_json, {});
+          const subManual = parseJsonSafe(subRow.manual_grades_json, {});
+          const autoRegraded = gradePracticeSubmissionServer(
+            { total_score: totalScore, thresholds_json: thresholdsJson, sections_json: sectionsJson },
+            subAnswers,
+            subManual
+          );
+
+          const nextScores = {};
+          let newTotal = 0;
+          nextSectionsArr.forEach(function (sec) {
+            if (!sec || !sec.section_id) return;
+            const prevSec = prevSecById[sec.section_id];
+            const sectionUnchanged = Boolean(
+              prevSec &&
+              JSON.stringify(prevSec) === JSON.stringify(sec) &&
+              oldScores[sec.section_id] !== undefined
+            );
+            const secVal = sectionUnchanged
+              ? Number(oldScores[sec.section_id] || 0)
+              : Number(autoRegraded.sectionScores[sec.section_id] || 0);
+            nextScores[sec.section_id] = Math.round(secVal * 10) / 10;
+            newTotal += nextScores[sec.section_id];
+          });
+          newTotal = Math.round(newTotal * 10) / 10;
+          const nextRating = calculateRatingServer(newTotal, nextThresholdsObj, totalScore);
+          const nextScoresJson = JSON.stringify(nextScores);
+
+          if (
+            Number(subRow.max_score) !== totalScore ||
+            Number(subRow.total_score) !== newTotal ||
+            String(subRow.section_scores_json || '{}') !== nextScoresJson
+          ) {
+            saveStmts.push(
+              db
+                .prepare('UPDATE practice_submissions SET total_score = ?, max_score = ?, rating = ?, section_scores_json = ?, manual_grades_json = ?, status = ? WHERE submission_id = ?')
+                .bind(
+                  newTotal,
+                  totalScore,
+                  nextRating,
+                  nextScoresJson,
+                  autoRegraded.manualGradesJson,
+                  subRow.status || autoRegraded.status,
+                  subRow.submission_id
+                )
+            );
+            reconciledSubsOut.push({
+              submission_id: subRow.submission_id,
+              exercise_id: exId,
+              student_id: subRow.student_id,
+              total_score: newTotal,
+              max_score: totalScore,
+              rating: nextRating,
+              section_scores: nextScores,
+              manual_grades: autoRegraded.manualGrades,
+              status: subRow.status || autoRegraded.status
+            });
+          }
+        });
+      }
+
       await db.batch(saveStmts);
 
       return await mutate({
@@ -4642,6 +4759,7 @@ export async function handleApiRequest(request, env, ctx) {
           sections: Array.isArray(ex.sections) ? ex.sections : undefined,
           updated_at: nowStr
         },
+        reconciledPracticeSubmissions: reconciledSubsOut.length > 0 ? reconciledSubsOut : undefined,
         revisionArchiveId: revisionArchiveId || undefined,
         deletedMediaUrls: []
       });

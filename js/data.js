@@ -1953,6 +1953,35 @@ window.StudySnapStore = (function () {
         if (pe.total_score !== undefined) foundEx.total_score = pe.total_score;
         syncLinkedPracticeAssignments(stateObj, foundEx);
       }
+      if (Array.isArray(json.reconciledPracticeSubmissions) && Array.isArray(stateObj.practiceSubmissions)) {
+        json.reconciledPracticeSubmissions.forEach(function (rs) {
+          const idx = stateObj.practiceSubmissions.findIndex(function (s) {
+            return s && s.submission_id === rs.submission_id;
+          });
+          if (idx >= 0) {
+            stateObj.practiceSubmissions[idx].total_score = rs.total_score;
+            stateObj.practiceSubmissions[idx].max_score = rs.max_score;
+            stateObj.practiceSubmissions[idx].rating = rs.rating;
+            if (rs.section_scores) stateObj.practiceSubmissions[idx].section_scores = rs.section_scores;
+            if (rs.manual_grades) stateObj.practiceSubmissions[idx].manual_grades = rs.manual_grades;
+            if (rs.status) stateObj.practiceSubmissions[idx].status = rs.status;
+          }
+        });
+      }
+    } else if (action === 'gradeManualTranslation' && json.practiceSubmission) {
+      const ps = json.practiceSubmission;
+      if (Array.isArray(stateObj.practiceSubmissions)) {
+        const sub = stateObj.practiceSubmissions.find(function (s) {
+          return s && s.submission_id === ps.submission_id;
+        });
+        if (sub) {
+          if (ps.total_score !== undefined) sub.total_score = ps.total_score;
+          if (ps.max_score !== undefined) sub.max_score = ps.max_score;
+          if (ps.rating) sub.rating = ps.rating;
+          if (ps.section_scores) sub.section_scores = ps.section_scores;
+          if (ps.status) sub.status = ps.status;
+        }
+      }
     } else if (action === 'updateAssignmentRequireMedia' && json.assignment) {
       const targetId = String(json.assignment.assignment_id || payload.assignment_id || '').trim();
       const nextReq = String(json.assignment.require_media || payload.require_media || '').trim();
@@ -3351,6 +3380,12 @@ window.StudySnapStore = (function () {
       sub.manual_grades = manualGrades;
       sub.total_score = totalScore;
       sub.rating = cleanRating;
+      const linkedEx = Array.isArray(stateObj.practiceExercises)
+        ? stateObj.practiceExercises.find(function (e) { return e && e.exercise_id === sub.exercise_id; })
+        : null;
+      if (linkedEx && Number(linkedEx.total_score) > 0) {
+        sub.max_score = Number(linkedEx.total_score);
+      }
       if (sectionScores && typeof sectionScores === 'object') {
         sub.section_scores = sectionScores;
       }

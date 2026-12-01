@@ -8251,7 +8251,13 @@
           manualSum += score;
         });
 
-        const nextSectionScores = Object.assign({}, sub.section_scores || {});
+        const nextSectionScores = {};
+        const prevSecScores = sub.section_scores || {};
+        ((ex && ex.sections) || []).forEach(function (sec) {
+          if (sec && sec.section_id && prevSecScores[sec.section_id] !== undefined) {
+            nextSectionScores[sec.section_id] = prevSecScores[sec.section_id];
+          }
+        });
         document.querySelectorAll('[data-section-score-edit]').forEach(function (inp) {
           const secId = inp.getAttribute('data-section-score-edit');
           if (!secId) return;
@@ -8292,7 +8298,8 @@
         });
         newTotal = Math.round(newTotal * 10) / 10;
 
-        const maxForRating = Number(sub.max_score || (ex && ex.total_score) || 35) || 35;
+        const maxForRating = Number((ex && ex.total_score) || sub.max_score || 35) || 35;
+        sub.max_score = maxForRating;
         const ratingObj = window.StudySnapStore.calculateRating(newTotal, ex && ex.thresholds, maxForRating);
         const newRatingKey = ratingObj && ratingObj.key ? ratingObj.key : 'needs_review';
 
