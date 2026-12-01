@@ -13382,6 +13382,7 @@
   }
 
   if (typeof document.addEventListener === 'function') {
+    let lastVisibleSyncMs = 0;
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') {
         const activeEx = getActivePracticeExercise();
@@ -13392,6 +13393,34 @@
           persistPracticeBackupToLocal(activeEx);
           runPracticeAutoSave(activeEx.exercise_id);
         }
+      } else if (document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (now - lastVisibleSyncMs < 15000) return;
+        const dirtyMap = ui.practiceDirtyMap || {};
+        const hasAnyDirty = Object.keys(dirtyMap).some(function (id) {
+          return Boolean(dirtyMap[id]);
+        });
+        const hasInFlight = Object.keys(practiceAutoSaveState.inFlight || {}).some(function (id) {
+          return Boolean(practiceAutoSaveState.inFlight[id]);
+        });
+        const isRecActive = Boolean(
+          window.StudySnapAudio &&
+          typeof window.StudySnapAudio.isRecordingOrProcessing === 'function' &&
+          window.StudySnapAudio.isRecordingOrProcessing()
+        );
+        if (hasAnyDirty || hasInFlight || isRecActive) return;
+        const canFetch = Boolean(
+          (window.StudySnapStore && window.StudySnapStore.getGasUrl && window.StudySnapStore.getGasUrl()) ||
+          (window.StudySnapAuth && typeof window.StudySnapAuth.isHttpRuntime === 'function' && window.StudySnapAuth.isHttpRuntime())
+        );
+        if (!canFetch || !window.StudySnapStore || typeof window.StudySnapStore.fetchBootstrapFromGas !== 'function') return;
+        lastVisibleSyncMs = now;
+        const prevVer = state && state.syncVersion ? String(state.syncVersion) : '';
+        window.StudySnapStore.fetchBootstrapFromGas(state, { silent: true }).then(function (res) {
+          if (res && res.ok && res.data && String(res.version || '') !== prevVer) {
+            renderAll();
+          }
+        });
       }
     });
   }

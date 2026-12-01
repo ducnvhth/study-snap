@@ -3027,14 +3027,15 @@ window.StudySnapStore = (function () {
     }
   }
 
-  async function fetchBootstrapFromGas(stateObj) {
+  async function fetchBootstrapFromGas(stateObj, options) {
     const canProbeD1 = canProbeD1Endpoint() && backendMode !== 'gas';
     const gasUrl = getGasUrl();
     if (!canProbeD1 && !gasUrl) return null;
     if (inflightBootstrapPromise) {
       return await inflightBootstrapPromise;
     }
-    const loadingCtrl = typeof window !== 'undefined' ? window.StudySnapLoading : null;
+    const isSilent = Boolean(options && options.silent);
+    const loadingCtrl = !isSilent && typeof window !== 'undefined' ? window.StudySnapLoading : null;
     const reqId = loadingCtrl ? loadingCtrl.beginRequest('bootstrap') : null;
     const lockId = loadingCtrl && loadingCtrl.beginBlockingSync ? loadingCtrl.beginBlockingSync('bootstrap') : null;
 
