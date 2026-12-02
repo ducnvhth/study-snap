@@ -3863,26 +3863,36 @@
       } else if (sec.type === 'fill_blank_wordbank') {
         const wbInput = card.querySelector('[data-fb-wordbank]');
         const rawWb = wbInput ? wbInput.value : '';
-        const wordbank = rawWb
-          .split(/[,;\n]/)
+        const wordbank = [];
+        rawWb
+          .split(/[,;\n，；、]/)
           .map(function (w) {
             return w.trim();
           })
-          .filter(Boolean);
+          .filter(Boolean)
+          .forEach(function (w) {
+            if (wordbank.indexOf(w) === -1) wordbank.push(w);
+          });
 
         const items = [];
         const qCards = card.querySelectorAll('[data-fb-qcard]');
         qCards.forEach(function (qCard, qIdx) {
           const itemId = qCard.getAttribute('data-fb-qcard') || 'FB_' + (qIdx + 1);
-          const text = (qCard.querySelector('[data-fb-text]') || {}).value || '';
+          const rawText = (qCard.querySelector('[data-fb-text]') || {}).value || '';
+          const normText = rawText
+            .replace(/(?:_{2,}|＿{2,}|-{3,}|—{2,}|（[\s\u3000]*）|\(\s*\))/g, '____')
+            .trim();
           const hint = (qCard.querySelector('[data-fb-hint]') || {}).value || '';
-          const ans = (qCard.querySelector('[data-fb-ans]') || {}).value || '';
+          const ans = ((qCard.querySelector('[data-fb-ans]') || {}).value || '').trim();
+          if (ans && wordbank.indexOf(ans) === -1) {
+            wordbank.push(ans);
+          }
 
           items.push({
             id: itemId,
-            text: text.trim(),
+            text: normText,
             hint: hint.trim(),
-            answer: ans.trim()
+            answer: ans
           });
         });
         sec.data = { wordbank: wordbank, items: items };
@@ -4793,9 +4803,14 @@
     } else if (sec.type === 'fill_blank_wordbank') {
       const wordbank = (sec.data && sec.data.wordbank) || [];
       const items = (sec.data && sec.data.items) || [];
+      const hasSuspiciousWb = wordbank.some(function (w) {
+        return /(?:_{2,}|＿{2,}|-{3,}|—{2,}|（[\s\u3000]*）)/.test(String(w || ''));
+      });
 
       const questionsHtml = items
         .map(function (item, idx) {
+          const rawItemText = String(item.text || '').trim();
+          const hasBlankToken = /(?:_{2,}|＿{2,}|-{3,}|—{2,}|（[\s\u3000]*）|\(\s*\))/.test(rawItemText);
           return (
             '<div class="gform-question-card" data-fb-qcard="' +
             item.id +
@@ -4822,6 +4837,9 @@
             '" value="' +
             escapeHtml(item.text || '') +
             '" placeholder="Ví dụ: 李老师，____好！">' +
+            (!hasBlankToken
+              ? '<div style="font-size:0.75rem;color:var(--color-destructive);font-weight:700;margin-top:4px;">Câu này chưa có ký hiệu chỗ trống "____" để học sinh bấm điền từ.</div>'
+              : '') +
             '</div>' +
             '<div>' +
             '<label class="form-label" style="font-size:0.8125rem;">Từ cần điền (Đáp án đúng, phải nằm trong ngân hàng từ):</label>' +
@@ -4859,6 +4877,9 @@
         escapeHtml(wordbank.join(', ')) +
         '" placeholder="Ví dụ: 您, 好, 们, 对不起, 没关系, 谢谢, 再见">' +
         '<div style="font-size:0.75rem;color:var(--color-muted-foreground);margin-top:4px;">Các từ này sẽ hiện thành các thẻ từ (chips) ở trên cùng để học sinh bấm chọn điền vào chỗ trống.</div>' +
+        (hasSuspiciousWb
+          ? '<div style="font-size:0.75rem;color:var(--color-destructive);font-weight:700;margin-top:4px;">Phát hiện mục trong Ngân hàng từ có chứa chỗ trống "____" (dễ do nhầm cả câu hỏi vào đây) — cô nên xóa câu đó khỏi ô này và giữ nguyên các từ đơn lẻ.</div>'
+          : '') +
         '</div>' +
         '<div style="display:flex;flex-direction:column;gap:12px;margin-bottom:12px;">' +
         questionsHtml +

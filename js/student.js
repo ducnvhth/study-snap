@@ -37,6 +37,154 @@
   const activeStudent = getActiveStudent();
   const MASTERY_KEY = 'studysnap_mastered_vocab_' + activeStudent.student_id;
   const WELCOME_QUOTE_KEY = 'studysnap_last_welcome_quote_' + activeStudent.student_id;
+  const UI_SESSION_PREFS_KEY = 'studysnap_student_ui_state_' + activeStudent.student_id;
+  const VALID_STUDENT_TABS = ['practice', 'homework', 'vocabulary', 'exit-ticket'];
+  const HW_SESSION_RESTORE_TTL_MS = 4 * 60 * 60 * 1000;
+
+  function getHomeworkNoteDraftKey(assignmentId) {
+    const cleanId = String(assignmentId || '').trim();
+    return cleanId ? ('studysnap_hw_note_draft_' + activeStudent.student_id + '_' + cleanId) : '';
+  }
+
+  function loadHomeworkNoteDraftObj(assignmentId) {
+    const key = getHomeworkNoteDraftKey(assignmentId);
+    if (!key) return { text: '', updatedAtStr: '', updatedAt: 0 };
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.text === 'string') {
+          return {
+            text: parsed.text,
+            updatedAtStr: String(parsed.updatedAtStr || ''),
+            updatedAt: Number(parsed.updatedAt || 0) || 0
+          };
+        }
+      }
+    } catch (e) {
+      // ignore
+    }
+    return { text: '', updatedAtStr: '', updatedAt: 0 };
+  }
+
+  function updateHomeworkNoteDraftHint(text) {
+    const hintEl = document.getElementById('student-hw-note-draft-hint');
+    if (hintEl) {
+      hintEl.textContent = text ? String(text) : '';
+    }
+  }
+
+  function saveHomeworkNoteDraft(assignmentId, noteText) {
+    const key = getHomeworkNoteDraftKey(assignmentId);
+    if (!key) return;
+    const rawText = String(noteText || '');
+    try {
+      if (rawText.trim().length > 0) {
+        const timeStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        localStorage.setItem(
+          key,
+          JSON.stringify({
+            text: rawText,
+            updatedAtStr: timeStr,
+            updatedAt: Date.now()
+          })
+        );
+        updateHomeworkNoteDraftHint('Đã tự động lưu nháp lúc ' + timeStr);
+        saveStudentUiPrefs();
+      } else {
+        localStorage.removeItem(key);
+        updateHomeworkNoteDraftHint('');
+      }
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  function clearHomeworkNoteDraft(assignmentId) {
+    const key = getHomeworkNoteDraftKey(assignmentId);
+    if (!key) return;
+    try {
+      localStorage.removeItem(key);
+    } catch (e) {
+      // ignore
+    }
+    updateHomeworkNoteDraftHint('');
+  }
+
+  function restoreHomeworkNoteDraftIfNeeded(assignmentId) {
+    const noteArea = document.getElementById('student-note-textarea');
+    const cleanId = String(assignmentId || '').trim();
+    if (!cleanId) {
+      ui.loadedNoteDraftForAsgId = null;
+      if (noteArea) noteArea.value = '';
+      updateHomeworkNoteDraftHint('');
+      return;
+    }
+    if (ui.loadedNoteDraftForAsgId === cleanId) return;
+    ui.loadedNoteDraftForAsgId = cleanId;
+    const draft = loadHomeworkNoteDraftObj(cleanId);
+    if (noteArea) {
+      noteArea.value = draft.text || '';
+    }
+    updateHomeworkNoteDraftHint(
+      draft.text && draft.text.trim() && draft.updatedAtStr
+        ? ('Đã nạp ghi chú nháp (' + draft.updatedAtStr + ')')
+        : ''
+    );
+  }
+
+  function loadStudentUiPrefs() {
+    const defaults = {
+      activeTab: 'practice',
+      selectedExerciseId: '',
+      selectedHomeworkSession: 'auto',
+      selectedAssignmentId: ''
+    };
+    try {
+      const raw = localStorage.getItem(UI_SESSION_PREFS_KEY);
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return defaults;
+      if (VALID_STUDENT_TABS.indexOf(parsed.activeTab) !== -1) {
+        defaults.activeTab = parsed.activeTab;
+      }
+      if (typeof parsed.selectedExerciseId === 'string' && parsed.selectedExerciseId.trim()) {
+        defaults.selectedExerciseId = parsed.selectedExerciseId.trim();
+      }
+      const savedAsgId = typeof parsed.selectedAssignmentId === 'string' ? parsed.selectedAssignmentId.trim() : '';
+      const hasNoteDraft = Boolean(savedAsgId && loadHomeworkNoteDraftObj(savedAsgId).text.trim());
+      const updatedAt = Number(parsed.updatedAt || 0) || 0;
+      const isFresh = updatedAt > 0 && (Date.now() - updatedAt) <= HW_SESSION_RESTORE_TTL_MS;
+      if (isFresh || hasNoteDraft) {
+        if (typeof parsed.selectedHomeworkSession === 'string' && parsed.selectedHomeworkSession.trim()) {
+          defaults.selectedHomeworkSession = parsed.selectedHomeworkSession.trim();
+        }
+        if (savedAsgId) {
+          defaults.selectedAssignmentId = savedAsgId;
+        }
+      }
+    } catch (e) {
+      // ignore
+    }
+    return defaults;
+  }
+
+  function saveStudentUiPrefs() {
+    try {
+      localStorage.setItem(
+        UI_SESSION_PREFS_KEY,
+        JSON.stringify({
+          activeTab: ui.activeTab || 'practice',
+          selectedExerciseId: ui.selectedExerciseId || '',
+          selectedHomeworkSession: ui.selectedHomeworkSession || 'auto',
+          selectedAssignmentId: ui.pendingRestoreAssignmentId || ui.selectedAssignmentId || '',
+          updatedAt: Date.now()
+        })
+      );
+    } catch (e) {
+      // ignore
+    }
+  }
 
   const STUDENT_WELCOME_QUOTES = {
     completed: [
@@ -61,11 +209,16 @@
     ]
   };
 
+  const savedUiPrefs = loadStudentUiPrefs();
+
   const ui = {
-    activeTab: 'practice',
-    selectedHomeworkSession: 'auto',
+    activeTab: savedUiPrefs.activeTab,
+    selectedHomeworkSession: savedUiPrefs.selectedHomeworkSession,
     showAllHomeworkSessions: false,
-    selectedAssignmentId: state.assignments[0] ? state.assignments[0].assignment_id : 'BVN01_1',
+    selectedAssignmentId: savedUiPrefs.selectedAssignmentId || (state.assignments[0] ? state.assignments[0].assignment_id : 'BVN01_1'),
+    pendingRestoreAssignmentId: savedUiPrefs.selectedAssignmentId || null,
+    hasCompletedInitialRemoteBootstrap: false,
+    loadedNoteDraftForAsgId: null,
     selectedAttemptSubId: null,
     resubmitExpandedAsgId: null,
     dismissedAutoResubmitAsgId: null,
@@ -74,7 +227,8 @@
     welcomeQuoteText: null,
 
     // Practice state
-    selectedExerciseId: (state.practiceExercises && state.practiceExercises[0]) ? state.practiceExercises[0].exercise_id : 'EX_HSK1_BAI_1',
+    selectedExerciseId: savedUiPrefs.selectedExerciseId || ((state.practiceExercises && state.practiceExercises[0]) ? state.practiceExercises[0].exercise_id : 'EX_HSK1_BAI_1'),
+    loadedPracticeExerciseId: null,
     practiceAnswers: {},
     selectedMatchingLeft: null,
     selectedWordBankChip: null,
@@ -286,10 +440,12 @@
     return attempts[attempts.length - 1];
   }
 
-  function switchTab(tabName) {
-    ui.activeTab = tabName;
+  function switchTab(tabName, opts) {
+    const safeTab = VALID_STUDENT_TABS.indexOf(tabName) !== -1 ? tabName : 'practice';
+    const options = opts || {};
+    ui.activeTab = safeTab;
     document.querySelectorAll('[data-student-tab]').forEach(function (btn) {
-      btn.classList.toggle('is-active', btn.getAttribute('data-student-tab') === tabName);
+      btn.classList.toggle('is-active', btn.getAttribute('data-student-tab') === safeTab);
     });
 
     const tabMap = {
@@ -301,14 +457,24 @@
 
     Object.keys(tabMap).forEach(function (key) {
       if (tabMap[key]) {
-        tabMap[key].classList.toggle('is-active', key === tabName);
+        tabMap[key].classList.toggle('is-active', key === safeTab);
       }
     });
 
-    if (tabName === 'practice') {
-      renderPracticeSection();
-    } else if (tabName === 'vocabulary') {
-      renderVocabularySection();
+    if (!options.skipSave) {
+      saveStudentUiPrefs();
+    }
+
+    if (!options.skipRender) {
+      if (safeTab === 'practice') {
+        renderPracticeSection();
+      } else if (safeTab === 'vocabulary') {
+        renderVocabularySection();
+      } else if (safeTab === 'homework') {
+        renderHomeworkSection();
+      } else if (safeTab === 'exit-ticket') {
+        renderExitTicketSection();
+      }
     }
   }
 
@@ -656,19 +822,20 @@
   }
 
   function selectHomeworkAssignment(asgId, nextSession) {
+    ui.pendingRestoreAssignmentId = null;
     if (nextSession) {
       ui.selectedHomeworkSession = nextSession;
     }
     if (asgId) {
       ui.selectedAssignmentId = asgId;
     }
+    ui.loadedNoteDraftForAsgId = null;
     ui.selectedAttemptSubId = null;
     ui.resubmitExpandedAsgId = null;
     ui.dismissedAutoResubmitAsgId = null;
     ui.pendingMedia = null;
-    const noteAreaEl = document.getElementById('student-note-textarea');
-    if (noteAreaEl) noteAreaEl.value = '';
     renderPendingMediaPreview();
+    saveStudentUiPrefs();
     renderHomeworkSection();
   }
 
@@ -810,8 +977,22 @@
             return getAssignmentSessionTag(a) === activeFilter;
           }));
 
-    if (filteredAssignments.length > 0 && !filteredAssignments.some(function (a) { return a.assignment_id === ui.selectedAssignmentId; })) {
-      ui.selectedAssignmentId = filteredAssignments[0].assignment_id;
+    let resolvedAssignmentId = ui.selectedAssignmentId;
+    if (ui.pendingRestoreAssignmentId) {
+      if (filteredAssignments.some(function (a) { return a.assignment_id === ui.pendingRestoreAssignmentId; })) {
+        resolvedAssignmentId = ui.pendingRestoreAssignmentId;
+        ui.selectedAssignmentId = resolvedAssignmentId;
+        ui.pendingRestoreAssignmentId = null;
+      } else if (ui.hasCompletedInitialRemoteBootstrap) {
+        ui.pendingRestoreAssignmentId = null;
+        resolvedAssignmentId = filteredAssignments[0] ? filteredAssignments[0].assignment_id : '';
+        ui.selectedAssignmentId = resolvedAssignmentId;
+      } else {
+        resolvedAssignmentId = filteredAssignments[0] ? filteredAssignments[0].assignment_id : '';
+      }
+    } else if (filteredAssignments.length > 0 && !filteredAssignments.some(function (a) { return a.assignment_id === ui.selectedAssignmentId; })) {
+      resolvedAssignmentId = filteredAssignments[0].assignment_id;
+      ui.selectedAssignmentId = resolvedAssignmentId;
     }
 
     function formatPickerItemTitle(asg) {
@@ -825,7 +1006,7 @@
 
     function renderPickerRowHtml(asg) {
       const st = statusById[asg.assignment_id] || getAssignmentStatusInfo(asg, stuId);
-      const isSelected = asg.assignment_id === ui.selectedAssignmentId;
+      const isSelected = asg.assignment_id === resolvedAssignmentId;
       const metaParts = [getHomeworkMediaHintLabel(asg.require_media)];
       if (asg.due_date) {
         metaParts.push('Hạn: ' + asg.due_date);
@@ -923,7 +1104,7 @@
         ? filteredAssignments
             .map(function (asg) {
               const st = statusById[asg.assignment_id] || getAssignmentStatusInfo(asg, stuId);
-              const selected = asg.assignment_id === ui.selectedAssignmentId ? ' selected' : '';
+              const selected = asg.assignment_id === resolvedAssignmentId ? ' selected' : '';
               return (
                 '<option value="' +
                 escapeHtml(asg.assignment_id) +
@@ -940,8 +1121,11 @@
 
     const currentAsg =
       filteredAssignments.find(function (a) {
-        return a.assignment_id === ui.selectedAssignmentId;
+        return a.assignment_id === resolvedAssignmentId;
       }) || filteredAssignments[0] || studentAssignments[0] || null;
+
+    ui.activeDisplayedAssignmentId = currentAsg ? currentAsg.assignment_id : '';
+    restoreHomeworkNoteDraftIfNeeded(ui.activeDisplayedAssignmentId);
 
     const briefTitle = document.getElementById('student-brief-title');
     const briefDesc = document.getElementById('student-brief-desc');
@@ -994,6 +1178,7 @@
             btnDo.addEventListener('click', function () {
               const exId = btnDo.getAttribute('data-ex-id');
               if (exId) ui.selectedExerciseId = exId;
+              saveStudentUiPrefs();
               switchTab('practice');
               renderPracticeSection();
             });
@@ -1050,9 +1235,11 @@
 
         const requiresResubmit = Boolean(currentLatestSub && currentLatestSub.status === 'resubmit_required');
         const autoOpenForResubmit = Boolean(requiresResubmit && ui.dismissedAutoResubmitAsgId !== currentAsg.assignment_id);
+        const hasSavedNoteDraft = Boolean(currentAsg && loadHomeworkNoteDraftObj(currentAsg.assignment_id).text.trim());
+        const autoOpenForNoteDraft = Boolean(currentLatestSub && hasSavedNoteDraft && ui.dismissedAutoResubmitAsgId !== currentAsg.assignment_id);
         const isResubmitReady = Boolean(
           ui.pendingMedia ||
-          (currentLatestSub && (ui.resubmitExpandedAsgId === currentAsg.assignment_id || autoOpenForResubmit))
+          (currentLatestSub && (ui.resubmitExpandedAsgId === currentAsg.assignment_id || autoOpenForResubmit || autoOpenForNoteDraft))
         );
         const reasonText = requiresResubmit && currentLatestSub.teacher_comment
           ? String(currentLatestSub.teacher_comment).trim()
@@ -1144,6 +1331,8 @@
               ui.resubmitExpandedAsgId = currentAsg.assignment_id;
               ui.dismissedAutoResubmitAsgId = null;
               ui.pendingMedia = null;
+              clearHomeworkNoteDraft(currentAsg.assignment_id);
+              ui.loadedNoteDraftForAsgId = currentAsg.assignment_id;
               if (noteArea) noteArea.value = '';
               const statusText = document.getElementById('student-rec-status-text');
               if (statusText) {
@@ -1167,6 +1356,8 @@
                 ui.dismissedAutoResubmitAsgId = currentAsg.assignment_id;
               }
               ui.pendingMedia = null;
+              clearHomeworkNoteDraft(currentAsg.assignment_id);
+              ui.loadedNoteDraftForAsgId = currentAsg.assignment_id;
               if (noteArea) noteArea.value = '';
               const fileInputEl = document.getElementById('student-file-upload');
               if (fileInputEl) fileInputEl.value = '';
@@ -1728,6 +1919,17 @@
       });
     }
 
+    const hwNoteInput = document.getElementById('student-note-textarea');
+    if (hwNoteInput) {
+      hwNoteInput.addEventListener('input', function () {
+        const targetAsgId = ui.activeDisplayedAssignmentId || ui.selectedAssignmentId;
+        if (targetAsgId) {
+          ui.loadedNoteDraftForAsgId = targetAsgId;
+          saveHomeworkNoteDraft(targetAsgId, hwNoteInput.value);
+        }
+      });
+    }
+
     const btnStartRec = document.getElementById('btn-student-start-rec');
     const btnStopRec = document.getElementById('btn-student-stop-rec');
     const recZone = document.getElementById('student-recorder-zone');
@@ -1927,8 +2129,9 @@
     const formEl = document.getElementById('student-submit-hw-form');
     if (formEl) {
       formEl.addEventListener('paste', function (ev) {
+        const currentTargetAsgId = ui.activeDisplayedAssignmentId || ui.selectedAssignmentId;
         const activeAsg = (state.assignments || []).find(function (a) {
-          return a.assignment_id === ui.selectedAssignmentId;
+          return a.assignment_id === currentTargetAsgId;
         });
         const reqType = activeAsg ? String(activeAsg.require_media || '').trim().toLowerCase() : '';
         if (reqType !== 'image' && reqType !== 'audio_video_image' && reqType !== 'any') return;
@@ -1946,13 +2149,15 @@
       formEl.addEventListener('submit', async function (e) {
         e.preventDefault();
         const student = getActiveStudent();
+        const targetAsgId = ui.activeDisplayedAssignmentId || ui.selectedAssignmentId;
+        ui.selectedAssignmentId = targetAsgId;
         const activeAsg = (state.assignments || []).find(function (a) {
-          return a.assignment_id === ui.selectedAssignmentId;
+          return a.assignment_id === targetAsgId;
         });
         const activeReqMedia = activeAsg ? String(activeAsg.require_media || 'audio_or_video').trim().toLowerCase() : 'audio_or_video';
         const noteArea = document.getElementById('student-note-textarea');
         const noteText = noteArea ? noteArea.value.trim() : '';
-        const attempts = getSubmissionAttempts(ui.selectedAssignmentId, student.student_id);
+        const attempts = getSubmissionAttempts(targetAsgId, student.student_id);
         const existingSub = attempts.length ? attempts[attempts.length - 1] : null;
         const nextAttemptNum = existingSub
           ? Math.max(attempts.length + 1, Math.max(1, Number(existingSub.attempt_number || 1) || 1) + 1)
@@ -1961,7 +2166,7 @@
         const loading = window.StudySnapLoading;
 
         if (existingSub && (!ui.pendingMedia || (!ui.pendingMedia.media_url && !(ui.pendingMedia.images && ui.pendingMedia.images.length)))) {
-          ui.resubmitExpandedAsgId = ui.selectedAssignmentId;
+          ui.resubmitExpandedAsgId = targetAsgId;
           renderHomeworkSection();
           showToast(
             'Em đã nộp Lần ' +
@@ -2113,10 +2318,16 @@
           ui.pendingMedia = null;
           ui.resubmitExpandedAsgId = null;
           ui.dismissedAutoResubmitAsgId = null;
+          ui.pendingRestoreAssignmentId = null;
           ui.selectedAttemptSubId = submissionRecord.submission_id;
           if (activeAsg && (ui.selectedHomeworkSession === 'auto' || ui.selectedHomeworkSession === 'todo')) {
             ui.selectedHomeworkSession = getAssignmentSessionTag(activeAsg);
           }
+          if (activeAsg && activeAsg.assignment_id) {
+            clearHomeworkNoteDraft(activeAsg.assignment_id);
+            ui.loadedNoteDraftForAsgId = activeAsg.assignment_id;
+          }
+          saveStudentUiPrefs();
           if (noteArea) noteArea.value = '';
           if (fileInput) fileInput.value = '';
           if (imageInput) imageInput.value = '';
@@ -2506,6 +2717,13 @@
     const existingSub = findStudentPracticeSubmission(exId);
     const isRetaking = Boolean(ui.practiceRetakingMap && ui.practiceRetakingMap[exId]);
 
+    if (ui.loadedPracticeExerciseId !== exId) {
+      ui.practiceAnswers = {};
+      ui.practiceViewingResult = false;
+      resetPracticeInteractionSelections();
+      ui.loadedPracticeExerciseId = exId;
+    }
+
     if (ui.practiceViewingResult) {
       if (existingSub && Object.keys(ui.practiceAnswers).length === 0) {
         ui.practiceAnswers = JSON.parse(JSON.stringify(existingSub.answers || {}));
@@ -2571,6 +2789,7 @@
       draftText.textContent = 'Đã tự động lưu nháp lúc ' + timeStr;
     }
     updatePracticeProgressBar(exercise);
+    saveStudentUiPrefs();
   }
 
   function computePracticeProgress(exercise) {
@@ -2965,11 +3184,13 @@
           const exId = btn.getAttribute('data-practice-ex-select');
           if (!exId || exId === ui.selectedExerciseId) return;
           ui.selectedExerciseId = exId;
+          ui.loadedPracticeExerciseId = exId;
           ui.practiceAnswers = {};
           ui.selectedMatchingLeft = null;
           ui.selectedWordBankChip = null;
           ui.selectedTargetBlank = null;
           ui.practiceViewingResult = false;
+          saveStudentUiPrefs();
           renderStudentHeaderAndStats();
           renderPracticeSection();
         });
@@ -3568,7 +3789,15 @@
             (isChipActive ? 'Bấm để điền từ đang chọn vào đây' : 'Bấm để chọn ô này trước rồi chọn từ ở trên') +
             '">' + (isTargeted ? '📍 Chọn từ ở trên' : '____') + '</span>';
 
-        const sentenceWithSlot = escapeHtml(item.text).replace(/____/g, blankSlotHtml);
+        const blankPlaceholderRe = /(?:_{2,}|＿{2,}|-{3,}|—{2,}|（[\s\u3000]*）|\(\s*\))/g;
+        const rawItemText = String(item.text || '');
+        const hasBlankSlot = blankPlaceholderRe.test(rawItemText);
+        blankPlaceholderRe.lastIndex = 0;
+        const sentenceWithSlot = hasBlankSlot
+          ? escapeHtml(rawItemText).replace(blankPlaceholderRe, blankSlotHtml)
+          : (rawItemText.trim()
+              ? (escapeHtml(rawItemText) + ' ' + blankSlotHtml)
+              : ('<span style="color:var(--color-muted-foreground);font-style:italic;">Chọn từ để điền:</span> ' + blankSlotHtml));
 
         return (
           '<div class="fill-blank-item" id="fb-item-' + escapeHtml(item.id) + '">' +
@@ -4302,7 +4531,7 @@
             '<div style="font-weight:700;">Câu ' +
             (idx + 1) +
             ': ' +
-            escapeHtml(item.text.replace(/____/g, '【 ' + (userVal || '___') + ' 】')) +
+            escapeHtml(String(item.text || '').replace(/(?:_{2,}|＿{2,}|-{3,}|—{2,}|（[\s\u3000]*）|\(\s*\))/g, '【 ' + (userVal || '___') + ' 】')) +
             '</div>' +
             '<span class="status-badge ' +
             (isCorrect ? 'status-graded' : 'status-submitted') +
@@ -4597,6 +4826,7 @@
           const exId = openBtn.getAttribute('data-open-practice-row');
           if (!exId) return;
           ui.selectedExerciseId = exId;
+          ui.loadedPracticeExerciseId = exId;
           const existingSub = findStudentPracticeSubmission(exId);
           if (existingSub) {
             if (ui.practiceRetakingMap) delete ui.practiceRetakingMap[exId];
@@ -4607,6 +4837,7 @@
             resetPracticeInteractionSelections();
             ui.practiceViewingResult = false;
           }
+          saveStudentUiPrefs();
           renderStudentHeaderAndStats();
           renderPracticeSection();
           const pracTab = document.getElementById('student-tab-practice');
@@ -5297,13 +5528,30 @@
     initHomeworkEvents();
     initPracticeEvents();
     initVocabularyEvents();
-    renderAll();
 
-    if (
+    const hasRemoteBootstrap = Boolean(
       window.StudySnapStore.getGasUrl() ||
       (window.StudySnapAuth && typeof window.StudySnapAuth.isHttpRuntime === 'function' && window.StudySnapAuth.isHttpRuntime())
-    ) {
+    );
+    if (!hasRemoteBootstrap) {
+      ui.hasCompletedInitialRemoteBootstrap = true;
+    }
+
+    switchTab(ui.activeTab, { skipSave: true, skipRender: true });
+    renderAll();
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('beforeunload', function (ev) {
+        if (ui.pendingMedia && (ui.pendingMedia.media_url || (ui.pendingMedia.images && ui.pendingMedia.images.length))) {
+          ev.preventDefault();
+          ev.returnValue = '';
+        }
+      });
+    }
+
+    if (hasRemoteBootstrap) {
       window.StudySnapStore.fetchBootstrapFromGas(state).then(function (remoteRes) {
+        ui.hasCompletedInitialRemoteBootstrap = true;
         state = window.StudySnapStore.loadState();
         if (remoteRes && remoteRes.sessionExpired) {
           return;
@@ -5321,6 +5569,11 @@
             return;
           }
         }
+        switchTab(ui.activeTab, { skipSave: true, skipRender: true });
+        renderAll();
+      }, function () {
+        ui.hasCompletedInitialRemoteBootstrap = true;
+        switchTab(ui.activeTab, { skipSave: true, skipRender: true });
         renderAll();
       });
     }

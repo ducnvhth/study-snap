@@ -931,6 +931,50 @@
   }
 
   // ---- SECTION PARSER 3: FILL BLANK WORDBANK ----
+  const FB_BLANK_PLACEHOLDER_RE = /(?:_{2,}|＿{2,}|（[\s\u3000]*）|\(\s*\)|-{3,}|—{2,})/;
+
+  function normalizeFillBlankPlaceholders(text) {
+    return String(text || '')
+      .replace(/(?:_{2,}|＿{2,}|（[\s\u3000]*）|\(\s*\)|-{3,}|—{2,})/g, '____')
+      .trim();
+  }
+
+  function splitFillBlankSentenceAndHint(bodyLines) {
+    const expanded = [];
+    (bodyLines || []).forEach(function (rawLine) {
+      const normalized = normalizeFillBlankPlaceholders(rawLine);
+      if (!normalized) return;
+      // Split inline Chinese sentence ending punctuation (or ____) followed immediately by Vietnamese translation tail
+      const splitMatch = normalized.match(/^([\s\S]*?(?:[\u4E00-\u9FFF]|____)[^A-Za-zÀ-ỹ\n]*[。？！\uFF01\uFF1F\.?!]+)\s*([A-Za-zÀ-ỹ][^\u4E00-\u9FFF]*)$/);
+      if (splitMatch && splitMatch[1].trim() && splitMatch[2].trim()) {
+        expanded.push(splitMatch[1].trim());
+        expanded.push(splitMatch[2].trim());
+      } else {
+        expanded.push(normalized);
+      }
+    });
+
+    const sentenceParts = [];
+    const hintParts = [];
+    for (let i = 0; i < expanded.length; i++) {
+      const ln = expanded[i];
+      if (hintParts.length === 0 && (CJK_RE.test(ln) || ln.indexOf('____') >= 0)) {
+        sentenceParts.push(ln);
+      } else {
+        hintParts.push(ln);
+      }
+    }
+
+    if (sentenceParts.length === 0 && hintParts.length > 0) {
+      sentenceParts.push(hintParts.shift());
+    }
+
+    return {
+      text: sentenceParts.join('   ').trim(),
+      hint: hintParts.join(' ').trim()
+    };
+  }
+
   function parseFillBlankSlide(slide) {
     const bodyShapes = (slide.shapes || []).filter(function (s) {
       return !isSlideHeaderShape(s);
@@ -939,19 +983,34 @@
     const wordbank = [];
     const wordbankShapes = [];
     const itemShapes = [];
+    const candidateShapes = [];
+    let firstQuestionNy = 100;
+    let firstQuestionCy = 100;
 
-    // Identify where numbered items begin vertically
-    let firstNumberNy = 100;
+    // Pass 1: Lock in all number badges, numbered question shapes, and any shape containing a blank placeholder
     bodyShapes.forEach(function (sh) {
-      if (sh.ny >= 26 && (/^\s*\d{1,2}\s*$/.test(sh.text.trim()) || /^\s*\d{1,2}\s+.*_{2,}/.test(sh.text.trim()))) {
-        firstNumberNy = Math.min(firstNumberNy, sh.ny);
+      const t = sh.text.trim();
+      if (!t || /^Chọn từ cho sẵn\s*:?$/i.test(t)) return;
+      const isBadge = /^\d{1,2}$/.test(t);
+      const isNumberedQ = sh.ny >= 20 && /^\d{1,2}(?:\s*[\.\)]\s*|\s+).+/.test(t) && (CJK_RE.test(t) || FB_BLANK_PLACEHOLDER_RE.test(t));
+      const hasBlank = sh.ny >= 20 && FB_BLANK_PLACEHOLDER_RE.test(t);
+      if (isBadge || isNumberedQ || hasBlank) {
+        itemShapes.push(sh);
+        if (sh.ny >= 20) {
+          firstQuestionNy = Math.min(firstQuestionNy, sh.ny);
+          firstQuestionCy = Math.min(firstQuestionCy, sh.cy);
+        }
+      } else {
+        candidateShapes.push(sh);
       }
     });
 
-    bodyShapes.forEach(function (sh) {
+    // Pass 2: Remaining shapes above the first question row belong to wordbank only if they contain no blanks or full sentences
+    candidateShapes.forEach(function (sh) {
       const t = sh.text.trim();
-      if (/^Chọn từ cho sẵn\s*:?$/i.test(t)) return;
-      if (sh.ny < firstNumberNy - 1 && sh.ny < 40 && !/^\d{1,2}$/.test(t)) {
+      const isDialogueOrSentence = /(?:^[AB]\s*[:：]|[。？！?!]$)/.test(t);
+      const isAboveQuestions = sh.ny < firstQuestionNy - 1.0 && sh.cy < firstQuestionCy - 2.0 && sh.ny < 38;
+      if (isAboveQuestions && !FB_BLANK_PLACEHOLDER_RE.test(t) && !isDialogueOrSentence) {
         wordbankShapes.push(sh);
       } else {
         itemShapes.push(sh);
@@ -1007,15 +1066,13 @@
         if (!num) return;
 
         const bodyLines = combinedLines.slice(startIdx).filter(Boolean);
-        let textLine = bodyLines[0] || '';
-        const hintLines = bodyLines.slice(1);
-        textLine = textLine.replace(/_{2,}|（[\s\u3000]*）|\(\s*\)/g, '____').trim();
+        const splitRes = splitFillBlankSentenceAndHint(bodyLines);
 
         parsedItems.push({
           num: num,
           id: 'FB' + num,
-          text: textLine,
-          hint: hintLines.join(' ').trim(),
+          text: splitRes.text,
+          hint: splitRes.hint,
           answer: ''
         });
       });

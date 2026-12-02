@@ -3821,6 +3821,13 @@ html.is-auth-redirecting .login-shell {
   color: var(--muted);
 }
 
+.hw-note-draft-hint {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-success-text);
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 640px) {
   .bvn-picker-item {
     flex-direction: column;
