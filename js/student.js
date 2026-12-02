@@ -2634,6 +2634,43 @@
     return 'studysnap_practice_draft_' + student.student_id + '_' + exerciseId;
   }
 
+  function getStudentPracticeSortWeight(ex) {
+    const tag = String((ex && ex.lesson_tag) || '').trim();
+    const title = String((ex && ex.title) || '').trim();
+    const text = (tag + ' ' + title).trim();
+    let levelOrder = 10;
+    if (/boya|博雅/i.test(text)) {
+      levelOrder = 40;
+    } else {
+      const hskMatch = text.match(/hsk\s*([1-6])/i);
+      if (hskMatch) levelOrder = Number(hskMatch[1]) * 10;
+    }
+    const isAudio = /ngữ\s*âm|nghe\s*nói|pinyin/i.test(text);
+    const isTest = /\btest\b|kiểm\s*tra\s*giữa|mini\s*test/i.test(text);
+    const isFinal = /cuối\s*khóa|tổng\s*hợp|nâng\s*cao|\bđề\s*\d+/i.test(text);
+    const baiMatch = text.match(/bài\s*(\d+)/i);
+    const altMatch = text.match(/(?:test|đề)\s*(\d+)/i);
+
+    let trackRank = 5;
+    let num = 999;
+    if (!isAudio && !isTest && !isFinal && baiMatch) {
+      trackRank = 1;
+      num = parseInt(baiMatch[1], 10) || 999;
+    } else if (isAudio && !isTest) {
+      trackRank = 2;
+      num = baiMatch ? (parseInt(baiMatch[1], 10) || 999) : (altMatch ? (parseInt(altMatch[1], 10) || 999) : 999);
+    } else if (isTest) {
+      trackRank = 3;
+      num = altMatch ? (parseInt(altMatch[1], 10) || 999) : (baiMatch ? (parseInt(baiMatch[1], 10) || 999) : 999);
+    } else if (isFinal) {
+      trackRank = 4;
+      num = altMatch ? (parseInt(altMatch[1], 10) || 999) : (baiMatch ? (parseInt(baiMatch[1], 10) || 999) : 999);
+    } else if (baiMatch) {
+      num = parseInt(baiMatch[1], 10) || 999;
+    }
+    return { levelOrder: levelOrder, trackRank: trackRank, num: num, title: title };
+  }
+
   function getVisiblePracticeExercises(student) {
     const activeStudent = student || getActiveStudent();
     const sClass = activeStudent ? String(activeStudent.class_name || '').trim().toLowerCase() : '';
@@ -2642,7 +2679,7 @@
     const assignments = state.assignments || [];
     const practiceSubs = Array.isArray(state.practiceSubmissions) ? state.practiceSubmissions : [];
 
-    return exercises.filter(function (ex) {
+    const visible = exercises.filter(function (ex) {
       const exId = String((ex && ex.exercise_id) || '').trim();
       const hasSubmitted = Boolean(
         sIdUpper &&
@@ -2667,6 +2704,15 @@
         if (clsLower === 'all') return true;
         return Boolean(sClass && clsLower === sClass);
       });
+    });
+
+    return visible.sort(function (a, b) {
+      const wA = getStudentPracticeSortWeight(a);
+      const wB = getStudentPracticeSortWeight(b);
+      if (wA.levelOrder !== wB.levelOrder) return wA.levelOrder - wB.levelOrder;
+      if (wA.trackRank !== wB.trackRank) return wA.trackRank - wB.trackRank;
+      if (wA.num !== wB.num) return wA.num - wB.num;
+      return wA.title.localeCompare(wB.title, 'vi', { numeric: true, sensitivity: 'base' });
     });
   }
 
@@ -3115,6 +3161,7 @@
     const visibleExercises = getVisiblePracticeExercises();
     const exercise = getActiveExercise();
     const titleEl = document.getElementById('student-practice-title');
+    const selectorBar = document.getElementById('student-practice-selector-bar');
     const selectorEl = document.getElementById('student-practice-exercise-selector');
     const resultsBox = document.getElementById('student-practice-results-box');
     const formEl = document.getElementById('student-practice-form');
@@ -3126,6 +3173,7 @@
     if (!exercise) {
       if (titleEl) titleEl.textContent = 'Chưa có bài luyện tập cuối buổi cho lớp của em';
       if (selectorEl) selectorEl.innerHTML = '';
+      if (selectorBar) selectorBar.style.display = 'none';
       if (headerCard) headerCard.style.display = 'none';
       if (resultsBox) resultsBox.style.display = 'none';
       if (formEl) formEl.style.display = 'block';
@@ -3152,6 +3200,7 @@
       return;
     }
 
+    if (selectorBar) selectorBar.style.display = visibleExercises.length > 0 ? 'flex' : 'none';
     if (headerCard) headerCard.style.display = '';
     if (submitPracBtn) submitPracBtn.style.display = '';
     if (resetPracBtn) resetPracBtn.style.display = '';
@@ -5401,7 +5450,7 @@
       btnGoPractice.addEventListener('click', function () {
         switchTab('practice');
         renderPracticeSection();
-        const practiceTarget = document.getElementById('student-practice-title');
+        const practiceTarget = document.getElementById('student-practice-selector-bar') || document.getElementById('student-practice-title');
         if (practiceTarget && typeof practiceTarget.scrollIntoView === 'function') {
           practiceTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }

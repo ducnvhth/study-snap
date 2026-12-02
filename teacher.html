@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://script.google.com" crossorigin>
   <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:ital,wght@0,400;0,600;0,700;0,800;0,900;1,700&family=Baloo+2:wght@700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles/main.css?v=20261130d">
+  <link rel="stylesheet" href="styles/main.css?v=20261203a">
   <script src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
@@ -99,12 +99,28 @@
            TAB 1: BÀI TẬP LUYỆN TẬP CUỐI BUỔI (GOOGLE FORMS QUIZ MAKER & CHẤM ĐIỂM)
            ==================================================================== -->
       <section id="teacher-tab-practice" class="module-section is-active" aria-label="Quản lý bài luyện tập cuối buổi và chấm điểm">
+        <!-- Thanh lọc nhanh bài tập theo Lớp học & Trình độ (dạng dropdown mở rộng cho nhiều lớp) -->
+        <div class="practice-group-filter-bar" id="teacher-practice-group-bar">
+          <div class="practice-group-filter-item">
+            <label class="practice-group-bar-label" for="teacher-practice-class-filter">Lọc theo Lớp:</label>
+            <select id="teacher-practice-class-filter" class="form-control practice-group-select" data-searchable-select="Tìm lớp học hoặc trạng thái..." style="min-width: min(220px, 100%); max-width: min(300px, 100%); width: auto; font-weight: 700;" aria-label="Lọc bài tập cuối buổi theo lớp học"></select>
+          </div>
+          <div class="practice-group-filter-item">
+            <label class="practice-group-bar-label" for="teacher-practice-level-filter">Trình độ:</label>
+            <select id="teacher-practice-level-filter" class="form-control practice-group-select" style="min-width: min(170px, 100%); max-width: min(240px, 100%); width: auto; font-weight: 700;" aria-label="Lọc bài tập cuối buổi theo trình độ"></select>
+          </div>
+          <div class="practice-group-filter-meta">
+            <span class="practice-filter-summary-badge tabular-nums" id="teacher-practice-filter-summary">0 bài</span>
+            <button type="button" class="btn btn-outline btn-sm practice-filter-reset-btn" id="btn-reset-practice-filters" hidden>Bỏ lọc</button>
+          </div>
+        </div>
+
         <!-- Top Toolbar: Cực kỳ tinh gọn -->
         <div class="matrix-toolbar" style="margin-bottom: 20px; justify-content: space-between; gap: 14px; flex-wrap: wrap;">
           <!-- Trái: Chọn bài tập & Nút thêm bài mới -->
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <label for="teacher-practice-select" style="font-weight: 700; color: var(--color-primary-deep);">Bài tập:</label>
-            <select id="teacher-practice-select" class="form-control" style="min-width: min(260px, 100%); width: auto; flex: 1 1 220px; font-weight: 600;"></select>
+            <select id="teacher-practice-select" class="form-control" data-searchable-select="Tìm tên bài, trình độ hoặc lớp..." data-wide-combo="1" style="min-width: min(300px, 100%); max-width: min(440px, 100%); width: auto; flex: 1 1 260px; font-weight: 600;"></select>
             <button type="button" class="btn btn-primary btn-sm" id="btn-create-practice-ex">
               <span>+ Tạo bài tập mới</span>
             </button>
@@ -2189,6 +2205,6 @@
   <script src="js/audio.js?v=20261201a"></script>
   <script src="js/google_form_import.js?v=20261116w"></script>
   <script src="js/pptx_import.js?v=20261202a"></script>
-  <script src="js/teacher.js?v=20261202a"></script>
+  <script src="js/teacher.js?v=20261203a"></script>
 </body>
 </html>
