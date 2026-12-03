@@ -3372,7 +3372,32 @@
     runPracticeAutoSave(prevEx.exercise_id);
   }
 
-  function inferPracticeLevelMeta(ex) {
+  function formatPracticeLevelLabel(name) {
+    const n = String(name || '').trim();
+    if (!n) return 'Chưa xếp trình độ';
+    if (/^(trình độ|giáo trình|khác|đề khác|chưa)/i.test(n)) return n;
+    if (/^boya/i.test(n)) return 'Giáo trình ' + n;
+    return 'Trình độ ' + n;
+  }
+
+  function isExplicitPracticeLevelMode() {
+    return Boolean(
+      state.hasExplicitPracticeLevels ||
+      (Array.isArray(state.practiceLevels) && state.practiceLevels.length > 0)
+    );
+  }
+
+  function getConfiguredPracticeLevels() {
+    const raw = Array.isArray(state.practiceLevels) ? state.practiceLevels : [];
+    return raw
+      .filter(function (l) { return l && String(l.level_name || '').trim(); })
+      .slice()
+      .sort(function (a, b) {
+        return Number(a.sort_order || 100) - Number(b.sort_order || 100);
+      });
+  }
+
+  function inferHeuristicLevelMeta(ex) {
     if (!ex) {
       return { key: 'level:HSK 1', label: 'Trình độ HSK 1', shortLabel: 'HSK 1', order: 10 };
     }
@@ -3431,6 +3456,123 @@
     }
 
     return { key: 'level:other', label: 'Đề khác / Tổng hợp', shortLabel: 'Khác', order: 95 };
+  }
+
+  function computeLevelOrderByName(name) {
+    const clean = String(name || '').trim();
+    const hskM = clean.match(/hsk\s*([1-6])/i);
+    if (hskM) return Number(hskM[1]) * 10;
+    const boyaM = clean.match(/boya\s*([12])/i);
+    if (boyaM) return 40 + Number(boyaM[1]);
+    return 80;
+  }
+
+  function inferPracticeLevelMeta(ex) {
+    if (!ex) {
+      const firstCfg = getConfiguredPracticeLevels()[0];
+      if (firstCfg) {
+        return {
+          key: 'level:' + firstCfg.level_name,
+          label: formatPracticeLevelLabel(firstCfg.level_name),
+          shortLabel: firstCfg.level_name,
+          order: Number(firstCfg.sort_order || 10)
+        };
+      }
+      return { key: 'level:HSK 1', label: 'Trình độ HSK 1', shortLabel: 'HSK 1', order: 10 };
+    }
+
+    const explicitLvl = String(ex.level_name || '').trim();
+    const cfgLevels = getConfiguredPracticeLevels();
+    if (explicitLvl) {
+      const cfgMatch = cfgLevels.find(function (l) {
+        return String(l.level_name || '').trim().toLowerCase() === explicitLvl.toLowerCase();
+      });
+      const resolvedName = cfgMatch ? cfgMatch.level_name : explicitLvl;
+      const ord = cfgMatch ? Number(cfgMatch.sort_order || 100) : computeLevelOrderByName(resolvedName);
+      return {
+        key: 'level:' + resolvedName,
+        label: formatPracticeLevelLabel(resolvedName),
+        shortLabel: resolvedName,
+        order: ord
+      };
+    }
+
+    if (isExplicitPracticeLevelMode()) {
+      return {
+        key: 'level:__unassigned__',
+        label: 'Chưa xếp trình độ',
+        shortLabel: 'Chưa xếp trình độ',
+        order: 999
+      };
+    }
+
+    return inferHeuristicLevelMeta(ex);
+  }
+
+  function materializeImplicitPracticeLevelsIfNeeded() {
+    if (isExplicitPracticeLevelMode()) {
+      if (!Array.isArray(state.practiceLevels)) state.practiceLevels = [];
+      return;
+    }
+    const levelMap = {};
+    const exList = Array.isArray(state.practiceExercises) ? state.practiceExercises : [];
+    exList.forEach(function (ex) {
+      const meta = inferHeuristicLevelMeta(ex);
+      const cleanName = meta.shortLabel;
+      if (!String(ex.level_name || '').trim()) {
+        ex.level_name = cleanName;
+      }
+      const key = cleanName.toLowerCase();
+      if (!levelMap[key]) {
+        levelMap[key] = {
+          level_id: 'LVL_' + (Object.keys(levelMap).length + 1) + '_' + Date.now(),
+          level_name: cleanName,
+          sort_order: meta.order
+        };
+      }
+    });
+    state.practiceLevels = Object.values(levelMap)
+      .sort(function (a, b) { return a.sort_order - b.sort_order; })
+      .map(function (lvl, idx) {
+        lvl.sort_order = (idx + 1) * 10;
+        return lvl;
+      });
+    state.hasExplicitPracticeLevels = true;
+    window.StudySnapStore.saveState(state);
+  }
+
+  function getSelectablePracticeLevelNames() {
+    const cfg = getConfiguredPracticeLevels();
+    if (cfg.length > 0 || isExplicitPracticeLevelMode()) {
+      return cfg.map(function (l) { return l.level_name; });
+    }
+    const seen = {};
+    const derived = [];
+    (state.practiceExercises || []).forEach(function (ex) {
+      const meta = inferPracticeLevelMeta(ex);
+      if (meta.key === 'level:__unassigned__') return;
+      const k = meta.shortLabel.toLowerCase();
+      if (!seen[k]) {
+        seen[k] = true;
+        derived.push({ name: meta.shortLabel, order: meta.order });
+      }
+    });
+    derived.sort(function (a, b) { return a.order - b.order; });
+    return derived.map(function (d) { return d.name; });
+  }
+
+  function populatePracticeLevelSelectOptions(selectEl, currentLevelName, emptyOptionLabel) {
+    if (!selectEl) return;
+    const names = getSelectablePracticeLevelNames().slice();
+    const curClean = String(currentLevelName || '').trim();
+    if (curClean && !names.some(function (n) { return n.toLowerCase() === curClean.toLowerCase(); })) {
+      names.push(curClean);
+    }
+    const html = names.map(function (name) {
+      return '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>';
+    }).join('') + '<option value="">' + escapeHtml(emptyOptionLabel || '(Chưa xếp trình độ)') + '</option>';
+    selectEl.innerHTML = html;
+    selectEl.value = curClean || '';
   }
 
   function getPracticeExerciseSortWeight(ex) {
@@ -3537,6 +3679,17 @@
 
     const sortedAll = sortPracticeExercisesNaturally(state.practiceExercises);
     let filtered = filterPracticeExercises(sortedAll, ui.practiceClassFilter, ui.practiceLevelFilter);
+    if (filtered.length === 0 && ui.practiceLevelFilter && ui.practiceLevelFilter.indexOf('level:') === 0) {
+      const levelPool = filterPracticeExercises(sortedAll, 'all', ui.practiceLevelFilter);
+      const isConfiguredEmpty = getConfiguredPracticeLevels().some(function (pl) {
+        return ('level:' + pl.level_name) === ui.practiceLevelFilter;
+      });
+      if (levelPool.length === 0 && isConfiguredEmpty) {
+        ui.practiceClassFilter = 'all';
+        ui.selectedPracticeExId = null;
+        return null;
+      }
+    }
     if (filtered.length === 0 && ui.practiceLevelFilter !== 'all') {
       ui.practiceLevelFilter = 'all';
       filtered = filterPracticeExercises(sortedAll, ui.practiceClassFilter, 'all');
@@ -3560,15 +3713,22 @@
     return filtered[0];
   }
 
-  function createFreshPracticeExercise(title, tag, withTemplate) {
+  function createFreshPracticeExercise(title, tag, withTemplate, explicitLevelName) {
     const titleInp = document.getElementById('ex-meta-title');
     const tagInp = document.getElementById('ex-meta-tag');
+    const lvlInp = document.getElementById('ex-meta-level');
     const resolvedTitle =
       (title && String(title).trim()) ||
       (titleInp && titleInp.value.trim()) ||
       (withTemplate ? 'Bài luyện tập cuối buổi — HSK 1: Bài 1' : 'Bài luyện tập cuối buổi — Bài 1');
     const resolvedTag =
       (tag && String(tag).trim()) || (tagInp && tagInp.value.trim()) || 'Bài 1';
+    const filterLvl = (ui.practiceLevelFilter && ui.practiceLevelFilter.indexOf('level:') === 0 && ui.practiceLevelFilter !== 'level:__unassigned__')
+      ? ui.practiceLevelFilter.slice(6)
+      : '';
+    const resolvedLevel = explicitLevelName !== undefined
+      ? String(explicitLevelName || '').trim()
+      : (filterLvl || (lvlInp ? lvlInp.value.trim() : '') || (getConfiguredPracticeLevels()[0] ? getConfiguredPracticeLevels()[0].level_name : ''));
 
     const newEx = withTemplate
       ? createTemplateExercise(resolvedTitle, resolvedTag)
@@ -3576,10 +3736,14 @@
           exercise_id: 'EX_' + Date.now(),
           title: resolvedTitle,
           lesson_tag: resolvedTag,
+          level_name: resolvedLevel,
           total_score: 0,
           thresholds: { good: 1, very_good: 1 },
           sections: []
         };
+    if (resolvedLevel && !newEx.level_name) {
+      newEx.level_name = resolvedLevel;
+    }
 
     if (!Array.isArray(state.practiceExercises)) state.practiceExercises = [];
     state.practiceExercises.push(newEx);
@@ -3951,11 +4115,15 @@
 
     const titleInp = document.getElementById('ex-meta-title');
     const tagInp = document.getElementById('ex-meta-tag');
+    const levelInp = document.getElementById('ex-meta-level');
     const goodInp = document.getElementById('ex-meta-thresh-good');
     const veryGoodInp = document.getElementById('ex-meta-thresh-verygood');
 
     if (titleInp && titleInp.value.trim()) ex.title = titleInp.value.trim();
     if (tagInp && tagInp.value.trim()) ex.lesson_tag = tagInp.value.trim();
+    if (levelInp && levelInp.options && levelInp.options.length > 0 && isExplicitPracticeLevelMode()) {
+      ex.level_name = String(levelInp.value || '').trim();
+    }
     if (!ex.thresholds) ex.thresholds = { good: 25, very_good: 31 };
     if (goodInp) ex.thresholds.good = parseInt(goodInp.value, 10) || 25;
     if (veryGoodInp) ex.thresholds.very_good = parseInt(veryGoodInp.value, 10) || 31;
@@ -4446,7 +4614,8 @@
     if (!bar) return;
 
     const totalCount = allSortedExercises.length;
-    if (totalCount === 0) {
+    const configuredLvls = getConfiguredPracticeLevels();
+    if (totalCount === 0 && configuredLvls.length === 0) {
       bar.style.display = 'none';
       return;
     }
@@ -4483,6 +4652,18 @@
     if (levelSel) {
       const levelGroupsMap = {};
       const levelGroups = [];
+      configuredLvls.forEach(function (cfg) {
+        const key = 'level:' + cfg.level_name;
+        if (!levelGroupsMap[key]) {
+          levelGroupsMap[key] = {
+            key: key,
+            shortLabel: cfg.level_name,
+            order: Number(cfg.sort_order || 100),
+            totalCount: 0
+          };
+          levelGroups.push(levelGroupsMap[key]);
+        }
+      });
       allSortedExercises.forEach(function (e) {
         const meta = inferPracticeLevelMeta(e);
         if (!levelGroupsMap[meta.key]) {
@@ -4591,11 +4772,13 @@
     renderPracticeLessonTagDatalist();
     const allSorted = sortPracticeExercisesNaturally(state.practiceExercises || []);
     const ex = getActivePracticeExercise();
-    const filteredSorted = ex ? filterPracticeExercises(allSorted, ui.practiceClassFilter, ui.practiceLevelFilter) : [];
-    const listForSelect = filteredSorted.length > 0 ? filteredSorted : allSorted;
-    renderTeacherPracticeFilterBar(allSorted, listForSelect.length);
+    const filteredSorted = filterPracticeExercises(allSorted, ui.practiceClassFilter, ui.practiceLevelFilter);
+    const isFilteredEmpty = allSorted.length > 0 && filteredSorted.length === 0;
+    const listForSelect = (filteredSorted.length > 0 || isFilteredEmpty) ? filteredSorted : allSorted;
+    renderTeacherPracticeFilterBar(allSorted, ex ? filteredSorted.length : 0);
     const selectEl = document.getElementById('teacher-practice-select');
     const titleInput = document.getElementById('ex-meta-title');
+    const levelInput = document.getElementById('ex-meta-level');
     const tagInput = document.getElementById('ex-meta-tag');
     const threshGoodInput = document.getElementById('ex-meta-thresh-good');
     const threshVeryGoodInput = document.getElementById('ex-meta-thresh-verygood');
@@ -4608,6 +4791,7 @@
     if (btnEditMeta) btnEditMeta.disabled = !ex;
     if (btnSaveMetaInline) btnSaveMetaInline.disabled = !ex;
     if (titleInput) titleInput.disabled = !ex;
+    if (levelInput) levelInput.disabled = !ex;
     if (tagInput) tagInput.disabled = !ex;
 
     const metaForm = document.getElementById('teacher-exercise-meta-form');
@@ -4616,10 +4800,18 @@
       ui.lastRenderedPracticeExId = null;
       if (metaForm) metaForm.removeAttribute('data-rendered-ex-id');
       if (selectEl) {
-        selectEl.innerHTML = '<option value="">Chưa có bài luyện tập nào</option>';
+        selectEl.innerHTML = isFilteredEmpty
+          ? '<option value="">Chưa có bài nào trong trình độ / nhóm đang lọc</option>'
+          : '<option value="">Chưa có bài luyện tập nào</option>';
         syncSearchableSelect(selectEl);
       }
       if (titleInput) titleInput.value = '';
+      if (levelInput) {
+        const activeFilterLvl = (ui.practiceLevelFilter && ui.practiceLevelFilter.indexOf('level:') === 0 && ui.practiceLevelFilter !== 'level:__unassigned__')
+          ? ui.practiceLevelFilter.slice(6)
+          : '';
+        populatePracticeLevelSelectOptions(levelInput, activeFilterLvl);
+      }
       if (tagInput) tagInput.value = 'Bài 1';
       if (threshGoodInput) threshGoodInput.value = 25;
       if (threshVeryGoodInput) threshVeryGoodInput.value = 31;
@@ -4632,7 +4824,45 @@
       const listEl = document.getElementById('teacher-builder-sections-list');
       if (listEl) {
         listEl.removeAttribute('data-rendered-ex-id');
-        listEl.innerHTML =
+        if (isFilteredEmpty) {
+          const emptyLvlName = (ui.practiceLevelFilter && ui.practiceLevelFilter.indexOf('level:') === 0 && ui.practiceLevelFilter !== 'level:__unassigned__')
+            ? ui.practiceLevelFilter.slice(6)
+            : '';
+          listEl.innerHTML =
+            '<div style="padding:36px 24px;text-align:center;background:var(--white);border:1.5px dashed var(--pink-md);border-radius:var(--radius-xl);margin:16px 0;">' +
+            '<p style="margin:0 auto 8px;font-size:1rem;font-weight:700;color:var(--ink);">' +
+              escapeHtml(emptyLvlName ? 'Trình độ "' + emptyLvlName + '" hiện chưa có bài tập nào' : 'Chưa có bài tập nào phù hợp bộ lọc') +
+            '</p>' +
+            '<p style="margin:0 auto 18px;font-size:0.875rem;color:var(--color-muted-foreground);">Bạn có thể tạo bài tập mới ngay cho trình độ này hoặc mở Quản lý trình độ để chuyển các đề hiện có vào đây.</p>' +
+            '<div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:center;">' +
+            '<button type="button" class="btn btn-primary" id="btn-empty-new-practice">+ Tạo bài tập mới</button>' +
+            '<button type="button" class="btn btn-outline-primary" id="btn-empty-move-into-level">Quản lý trình độ &amp; chuyển đề</button>' +
+            '<button type="button" class="btn btn-outline" id="btn-empty-reset-filter">Hiện tất cả bài tập</button>' +
+            '</div></div>';
+
+          const btnEmptyNew = document.getElementById('btn-empty-new-practice');
+          if (btnEmptyNew) {
+            btnEmptyNew.addEventListener('click', function () {
+              const createBtn = document.getElementById('btn-create-practice-ex');
+              if (createBtn) createBtn.click();
+            });
+          }
+          const btnEmptyMove = document.getElementById('btn-empty-move-into-level');
+          if (btnEmptyMove) {
+            btnEmptyMove.addEventListener('click', function () {
+              const mgrBtn = document.getElementById('btn-manage-practice-levels');
+              if (mgrBtn) mgrBtn.click();
+            });
+          }
+          const btnEmptyReset = document.getElementById('btn-empty-reset-filter');
+          if (btnEmptyReset) {
+            btnEmptyReset.addEventListener('click', function () {
+              ui.practiceClassFilter = 'all';
+              ui.practiceLevelFilter = 'all';
+              renderTeacherPracticeTab();
+            });
+          }
+        } else {
           '<div style="padding:36px 24px;text-align:center;background:var(--white);border:1.5px dashed var(--pink-md);border-radius:var(--radius-xl);margin:16px 0;">' +
           '<div style="display:inline-flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:16px;background:var(--pink-lt);color:var(--ink);margin-bottom:12px;">' +
           '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>' +
@@ -4697,6 +4927,7 @@
             renderTeacherPracticeTab();
             showToast('Đã nạp bộ câu hỏi mẫu chuẩn HSK!');
           });
+          }
         }
       }
 
@@ -4733,6 +4964,10 @@
     // Populate Exercise Meta Form (always refresh on exercise switch even if an input still had focus)
     if (titleInput && (isSwitchingExercise || document.activeElement !== titleInput)) {
       titleInput.value = ex.title || '';
+    }
+    if (levelInput) {
+      const currentLevelVal = String(ex.level_name || '').trim() || (isExplicitPracticeLevelMode() ? '' : inferPracticeLevelMeta(ex).shortLabel);
+      populatePracticeLevelSelectOptions(levelInput, currentLevelVal);
     }
     if (tagInput && (isSwitchingExercise || document.activeElement !== tagInput)) {
       tagInput.value = ex.lesson_tag || '';
@@ -7969,10 +8204,19 @@
           if (levelOnly.length > 0) {
             ui.practiceClassFilter = 'all';
             matched = levelOnly;
+          } else {
+            const isCfgEmpty = getConfiguredPracticeLevels().some(function (pl) {
+              return ('level:' + pl.level_name) === ui.practiceLevelFilter;
+            });
+            if (isCfgEmpty) {
+              ui.practiceClassFilter = 'all';
+            }
           }
         }
         if (matched.length > 0 && !matched.some(function (e) { return e.exercise_id === ui.selectedPracticeExId; })) {
           ui.selectedPracticeExId = matched[0].exercise_id;
+        } else if (matched.length === 0) {
+          ui.selectedPracticeExId = null;
         }
         renderTeacherPracticeTab();
       });
@@ -8028,6 +8272,7 @@
       const modalHintEl = document.getElementById('create-ex-modal-hint');
       const submitBtnEl = document.getElementById('btn-submit-create-ex-modal');
       const titleInp = document.getElementById('new-ex-title');
+      const levelSel = document.getElementById('new-ex-level');
       const tagInp = document.getElementById('new-ex-tag');
 
       if (mode === 'edit') {
@@ -8037,22 +8282,26 @@
         }
         formCreateEx.setAttribute('data-mode', 'edit');
         formCreateEx.setAttribute('data-edit-ex-id', targetEx.exercise_id);
-        if (modalTitleEl) modalTitleEl.textContent = 'Sửa tên & thuộc bài tập';
+        if (modalTitleEl) modalTitleEl.textContent = 'Sửa tên, trình độ & thuộc bài';
         if (modalHintEl) {
           modalHintEl.textContent =
-            'Thay đổi tiêu đề và nhãn thuộc bài sẽ được lưu lên hệ thống và đồng bộ với các lớp đã giao bài này.';
+            'Thay đổi tiêu đề, trình độ và nhãn thuộc bài sẽ được lưu lên hệ thống và đồng bộ với các lớp đã giao bài này.';
         }
         if (submitBtnEl) submitBtnEl.textContent = 'Lưu thay đổi';
         if (titleInp) titleInp.value = targetEx.title || '';
+        if (levelSel) {
+          const curLvl = String(targetEx.level_name || '').trim() || (isExplicitPracticeLevelMode() ? '' : inferPracticeLevelMeta(targetEx).shortLabel);
+          populatePracticeLevelSelectOptions(levelSel, curLvl);
+        }
         if (tagInp) tagInp.value = targetEx.lesson_tag || '';
       } else {
         const filteredInGroup = filterPracticeExercises(state.practiceExercises || [], ui.practiceClassFilter, ui.practiceLevelFilter);
         const nextNum = filteredInGroup.length + 1;
-        let suggestedPrefix = 'HSK 1';
-        if (ui.practiceLevelFilter && ui.practiceLevelFilter.indexOf('level:') === 0) {
+        let suggestedPrefix = getSelectablePracticeLevelNames()[0] || 'HSK 1';
+        if (ui.practiceLevelFilter && ui.practiceLevelFilter.indexOf('level:') === 0 && ui.practiceLevelFilter !== 'level:__unassigned__') {
           suggestedPrefix = ui.practiceLevelFilter.slice(6);
         } else if (ui.practiceClassFilter && ui.practiceClassFilter.indexOf('class:') === 0) {
-          suggestedPrefix = ui.practiceClassFilter.slice(6).replace(/^lớp\s+/i, '').trim() || 'HSK 1';
+          suggestedPrefix = ui.practiceClassFilter.slice(6).replace(/^lớp\s+/i, '').trim() || suggestedPrefix;
         }
         formCreateEx.setAttribute('data-mode', 'create');
         formCreateEx.removeAttribute('data-edit-ex-id');
@@ -8063,6 +8312,14 @@
         }
         if (submitBtnEl) submitBtnEl.textContent = 'Tạo bài tập ngay';
         if (titleInp) titleInp.value = 'Bài luyện tập cuối buổi — ' + suggestedPrefix + ': Bài ' + nextNum;
+        if (levelSel) {
+          const filterLvlVal = (ui.practiceLevelFilter && ui.practiceLevelFilter.indexOf('level:') === 0 && ui.practiceLevelFilter !== 'level:__unassigned__')
+            ? ui.practiceLevelFilter.slice(6)
+            : (getSelectablePracticeLevelNames().find(function (n) {
+                return suggestedPrefix.replace(/\s+/g, '').toLowerCase().indexOf(n.replace(/\s+/g, '').toLowerCase()) !== -1;
+              }) || suggestedPrefix);
+          populatePracticeLevelSelectOptions(levelSel, filterLvlVal);
+        }
         if (tagInp) tagInp.value = 'Bài ' + nextNum;
       }
 
@@ -8075,7 +8332,7 @@
       }, 60);
     }
 
-    async function persistPracticeMetaUpdate(ex, nextTitle, nextTag, triggerBtns, loadingLabel) {
+    async function persistPracticeMetaUpdate(ex, nextTitle, nextTag, triggerBtns, loadingLabel, nextLevel) {
       if (!ex) return null;
       const active = getActivePracticeExercise();
       if (active && active.exercise_id === ex.exercise_id) {
@@ -8083,17 +8340,23 @@
       }
       ex.title = nextTitle;
       ex.lesson_tag = nextTag;
+      if (nextLevel !== undefined) {
+        materializeImplicitPracticeLevelsIfNeeded();
+        ex.level_name = String(nextLevel || '').trim();
+      }
 
       if (active && active.exercise_id === ex.exercise_id) {
         const metaTitleInp = document.getElementById('ex-meta-title');
         const metaTagInp = document.getElementById('ex-meta-tag');
+        const metaLvlInp = document.getElementById('ex-meta-level');
         if (metaTitleInp) metaTitleInp.value = ex.title;
         if (metaTagInp) metaTagInp.value = ex.lesson_tag;
+        if (metaLvlInp && nextLevel !== undefined) metaLvlInp.value = ex.level_name || '';
       }
 
       const saveResult = await runWithLoading(
         triggerBtns,
-        loadingLabel || 'Đang lưu tên & thuộc bài...',
+        loadingLabel || 'Đang lưu thông tin đề...',
         async function () {
           const saveRes = await window.StudySnapStore.savePracticeExercise(state, ex);
           if (!saveRes || saveRes.ok !== false) {
@@ -8102,8 +8365,8 @@
           return saveRes;
         },
         {
-          title: 'Đang lưu tên & thuộc bài...',
-          desc: 'Hệ thống đang cập nhật tiêu đề, nhãn bài số và đồng bộ dữ liệu.'
+          title: 'Đang lưu thông tin đề...',
+          desc: 'Hệ thống đang cập nhật tiêu đề, trình độ, nhãn bài số và đồng bộ dữ liệu.'
         }
       );
       return saveResult;
@@ -8142,10 +8405,12 @@
         e.preventDefault();
         const mode = formCreateEx.getAttribute('data-mode') || 'create';
         const titleInp = document.getElementById('new-ex-title');
+        const levelSel = document.getElementById('new-ex-level');
         const tagInp = document.getElementById('new-ex-tag');
         const submitBtn = formCreateEx.querySelector('button[type="submit"]');
 
         const title = (titleInp ? titleInp.value : '').trim();
+        const levelName = levelSel ? String(levelSel.value || '').trim() : '';
         const tag = (tagInp ? tagInp.value : '').trim();
         if (!title || !tag) {
           showToast('Vui lòng nhập đầy đủ tiêu đề bài tập và thuộc bài!');
@@ -8170,12 +8435,14 @@
             title,
             tag,
             submitBtn,
-            'Đang lưu thay đổi...'
+            'Đang lưu thay đổi...',
+            levelName
           );
           if (res && res.ok === false) {
-            alert(res.error || 'Không thể lưu tên & thuộc bài lên máy chủ. Vui lòng thử lại.');
+            alert(res.error || 'Không thể lưu thông tin đề lên máy chủ. Vui lòng thử lại.');
             return;
           }
+          ensurePracticeFilterIncludesExercise(targetEx.exercise_id);
           closePracticeMetaModal();
           renderAll();
           showToast('Đã cập nhật: [' + tag + '] ' + title);
@@ -8186,6 +8453,7 @@
           exercise_id: 'EX_' + Date.now(),
           title: title,
           lesson_tag: tag,
+          level_name: levelName,
           total_score: 0,
           thresholds: { very_good: 31, good: 25 },
           sections: []
@@ -8207,8 +8475,9 @@
       });
     }
 
-    // Title & Tag live-sync locally to active exercise and auto-save on pause
+    // Title, Level & Tag live-sync locally to active exercise and auto-save on pause
     const metaTitleInput = document.getElementById('ex-meta-title');
+    const metaLevelInput = document.getElementById('ex-meta-level');
     const metaTagInput = document.getElementById('ex-meta-tag');
     function syncMetaInputsToActiveEx() {
       const ex = getActivePracticeExercise();
@@ -8224,7 +8493,8 @@
       if (sel) {
         const opt = sel.querySelector('option[value="' + ex.exercise_id + '"]');
         if (opt) {
-          opt.textContent = (ex.lesson_tag ? '[' + ex.lesson_tag + '] ' : '') + ex.title + ' (' + (ex.total_score || 0) + 'đ)';
+          opt.textContent = formatPracticeOptionLabel(ex);
+          syncSearchableSelect(sel);
         }
       }
     }
@@ -8233,6 +8503,26 @@
     }
     if (metaTagInput) {
       metaTagInput.addEventListener('input', syncMetaInputsToActiveEx);
+    }
+    if (metaLevelInput) {
+      metaLevelInput.addEventListener('change', async function () {
+        const ex = getActivePracticeExercise();
+        if (!ex) return;
+        const nextLevel = String(metaLevelInput.value || '').trim();
+        materializeImplicitPracticeLevelsIfNeeded();
+        collectExerciseFromDom();
+        ex.level_name = nextLevel;
+        savePracticeDraftLocally(ex);
+        ensurePracticeFilterIncludesExercise(ex.exercise_id);
+        renderTeacherPracticeTab();
+        const saveRes = await runWithLoading(metaLevelInput, 'Đang chuyển trình độ...', async function () {
+          return await window.StudySnapStore.savePracticeExercise(state, ex);
+        });
+        if (!saveRes || saveRes.ok !== false) {
+          clearPracticeExerciseDirty(ex.exercise_id);
+          showToast(nextLevel ? 'Đã chuyển đề sang trình độ "' + nextLevel + '"!' : 'Đã gỡ trình độ khỏi đề này.');
+        }
+      });
     }
 
     if (btnSaveMetaInline) {
@@ -8243,6 +8533,7 @@
           return;
         }
         const nextTitle = metaTitleInput ? metaTitleInput.value.trim() : '';
+        const nextLevel = metaLevelInput ? String(metaLevelInput.value || '').trim() : undefined;
         const nextTag = metaTagInput ? metaTagInput.value.trim() : '';
         if (!nextTitle || !nextTag) {
           showToast('Vui lòng nhập đầy đủ tiêu đề bài tập và thuộc bài!');
@@ -8255,14 +8546,16 @@
           nextTitle,
           nextTag,
           btnSaveMetaInline,
-          'Đang lưu...'
+          'Đang lưu...',
+          nextLevel
         );
         if (res && res.ok === false) {
-          alert(res.error || 'Không thể lưu tên & thuộc bài lên máy chủ. Vui lòng thử lại.');
+          alert(res.error || 'Không thể lưu thông tin đề lên máy chủ. Vui lòng thử lại.');
           return;
         }
+        ensurePracticeFilterIncludesExercise(ex.exercise_id);
         renderAll();
-        showToast('Đã lưu tên & thuộc bài: [' + nextTag + '] ' + nextTitle);
+        showToast('Đã lưu: [' + nextTag + '] ' + nextTitle);
       });
     }
 
@@ -8324,11 +8617,13 @@
       metaForm.addEventListener('submit', async function (e) {
         e.preventDefault();
         const titleInput = document.getElementById('ex-meta-title');
+        const levelInput = document.getElementById('ex-meta-level');
         const tagInput = document.getElementById('ex-meta-tag');
         const threshGood = document.getElementById('ex-meta-thresh-good');
         const threshVeryGood = document.getElementById('ex-meta-thresh-verygood');
 
         const titleVal = titleInput ? titleInput.value.trim() : '';
+        const levelVal = levelInput ? String(levelInput.value || '').trim() : undefined;
         const tagVal = tagInput ? tagInput.value.trim() : '';
         if (!titleVal || !tagVal) {
           showToast('Vui lòng nhập đầy đủ tiêu đề bài tập và thuộc bài!');
@@ -8337,12 +8632,15 @@
           return;
         }
 
-        const ex = getActivePracticeExercise() || createFreshPracticeExercise(titleVal, tagVal, false);
+        const ex = getActivePracticeExercise() || createFreshPracticeExercise(titleVal, tagVal, false, levelVal);
 
         collectExerciseFromDom();
 
         ex.title = titleVal;
         ex.lesson_tag = tagVal;
+        if (levelVal !== undefined && isExplicitPracticeLevelMode()) {
+          ex.level_name = levelVal;
+        }
         if (!ex.thresholds) ex.thresholds = { good: 25, very_good: 31 };
         ex.thresholds.good = parseInt(threshGood ? threshGood.value : 25, 10) || 25;
         ex.thresholds.very_good = parseInt(threshVeryGood ? threshVeryGood.value : 31, 10) || 31;
@@ -9247,6 +9545,431 @@
         ui.selectedLesson = teacherLessonSelect.value;
         ui.vocabFilter = teacherLessonSelect.value;
         renderContentAndExitLogsTab();
+      });
+    }
+
+    // Modal Quản lý Trình độ & Chuyển nhanh đề vào trình độ
+    const manageLevelsModal = document.getElementById('modal-manage-practice-levels');
+    const btnManageLevels = document.getElementById('btn-manage-practice-levels');
+    const btnCloseLevelsModal = document.getElementById('btn-close-levels-modal');
+    const formAddLevel = document.getElementById('form-add-practice-level');
+    const inputNewLevel = document.getElementById('input-new-practice-level');
+    const levelAssignSearch = document.getElementById('level-assign-search');
+    const levelAssignFilter = document.getElementById('level-assign-filter');
+    const chkLevelSelectAll = document.getElementById('checkbox-level-select-all');
+    const batchMoveTargetSel = document.getElementById('batch-move-level-target');
+    const btnBatchMoveLevel = document.getElementById('btn-batch-move-level');
+
+    const levelManagerUi = {
+      editingLevelId: null,
+      deletingLevelId: null,
+      searchQuery: '',
+      filterLevel: 'all',
+      selectedExIds: new Set()
+    };
+
+    function closeManagePracticeLevelsModal() {
+      if (manageLevelsModal) {
+        manageLevelsModal.classList.remove('is-open', 'is-visible');
+      }
+    }
+
+    function updateLevelBatchSelectionUi(visibleExIds) {
+      const countEl = document.getElementById('level-selected-count');
+      const selectedCnt = levelManagerUi.selectedExIds.size;
+      if (countEl) countEl.textContent = String(selectedCnt);
+      if (btnBatchMoveLevel) btnBatchMoveLevel.disabled = selectedCnt === 0;
+      if (chkLevelSelectAll) {
+        const list = visibleExIds || [];
+        const allChecked = list.length > 0 && list.every(function (id) { return levelManagerUi.selectedExIds.has(id); });
+        chkLevelSelectAll.checked = allChecked;
+        chkLevelSelectAll.disabled = list.length === 0;
+      }
+    }
+
+    function renderManagePracticeLevelsModal() {
+      materializeImplicitPracticeLevelsIfNeeded();
+      const levels = getConfiguredPracticeLevels();
+      const allExSorted = sortPracticeExercisesNaturally(state.practiceExercises || []);
+      const countByLevelLower = {};
+      let unassignedCount = 0;
+
+      allExSorted.forEach(function (ex) {
+        const ln = String((ex && ex.level_name) || '').trim();
+        if (!ln) {
+          unassignedCount += 1;
+        } else {
+          const low = ln.toLowerCase();
+          countByLevelLower[low] = (countByLevelLower[low] || 0) + 1;
+        }
+      });
+
+      const totalCountEl = document.getElementById('practice-levels-total-count');
+      if (totalCountEl) totalCountEl.textContent = String(levels.length);
+
+      const listContainer = document.getElementById('practice-levels-list-container');
+      if (listContainer) {
+        if (levels.length === 0) {
+          listContainer.innerHTML =
+            '<div style="padding:16px;text-align:center;color:var(--color-muted-foreground);background:var(--bg);border-radius:var(--radius-md);border:1px dashed var(--color-border-soft);">Chưa có trình độ nào. Hãy nhập tên trình độ ở ô phía trên để thêm mới.</div>';
+        } else {
+          listContainer.innerHTML = levels.map(function (lvl, idx) {
+            const cnt = countByLevelLower[String(lvl.level_name || '').trim().toLowerCase()] || 0;
+            const isEditing = levelManagerUi.editingLevelId === lvl.level_id;
+            const isDeleting = levelManagerUi.deletingLevelId === lvl.level_id;
+
+            let mainHtml = '';
+            let actionsHtml = '';
+            if (isEditing) {
+              mainHtml =
+                '<input type="text" class="form-control" data-lvl-edit-input="' + escapeHtml(lvl.level_id) + '" value="' + escapeHtml(lvl.level_name) + '" maxlength="80" style="max-width:280px;height:36px;">';
+              actionsHtml =
+                '<button type="button" class="btn btn-primary btn-sm" data-lvl-save-edit="' + escapeHtml(lvl.level_id) + '">Lưu tên</button>' +
+                '<button type="button" class="btn btn-outline btn-sm" data-lvl-cancel-edit="1">Hủy</button>';
+            } else {
+              mainHtml =
+                '<span class="level-row-name">' + escapeHtml(lvl.level_name) + '</span>' +
+                '<span class="practice-filter-summary-badge tabular-nums">' + cnt + ' bài</span>';
+              actionsHtml =
+                '<button type="button" class="btn btn-outline btn-sm" data-lvl-move="-1" data-lvl-id="' + escapeHtml(lvl.level_id) + '"' + (idx === 0 ? ' disabled' : '') + ' title="Đưa lên">↑</button>' +
+                '<button type="button" class="btn btn-outline btn-sm" data-lvl-move="1" data-lvl-id="' + escapeHtml(lvl.level_id) + '"' + (idx === levels.length - 1 ? ' disabled' : '') + ' title="Đưa xuống">↓</button>' +
+                '<button type="button" class="btn btn-outline btn-sm" data-lvl-edit="' + escapeHtml(lvl.level_id) + '">Sửa tên</button>' +
+                '<button type="button" class="btn-danger-outline" data-lvl-ask-delete="' + escapeHtml(lvl.level_id) + '">Xóa</button>';
+            }
+
+            let deletePanelHtml = '';
+            if (isDeleting) {
+              const otherLvls = levels.filter(function (o) { return o.level_id !== lvl.level_id; });
+              const fallbackOptions = '<option value="">Chưa xếp trình độ</option>' +
+                otherLvls.map(function (o) {
+                  return '<option value="' + escapeHtml(o.level_name) + '">Chuyển sang ' + escapeHtml(o.level_name) + '</option>';
+                }).join('');
+              deletePanelHtml =
+                '<div class="level-row-delete-panel">' +
+                  '<span>' +
+                    (cnt > 0
+                      ? 'Trình độ <strong>' + escapeHtml(lvl.level_name) + '</strong> đang có <strong>' + cnt + ' bài</strong>. Chọn nơi chuyển đề trước khi xóa:'
+                      : 'Xác nhận xóa trình độ rỗng <strong>' + escapeHtml(lvl.level_name) + '</strong>?') +
+                  '</span>' +
+                  '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                    (cnt > 0
+                      ? '<select class="form-control level-ex-inline-select" data-lvl-delete-fallback="' + escapeHtml(lvl.level_id) + '">' + fallbackOptions + '</select>'
+                      : '') +
+                    '<button type="button" class="btn btn-primary btn-sm" data-lvl-confirm-delete="' + escapeHtml(lvl.level_id) + '">Xác nhận xóa</button>' +
+                    '<button type="button" class="btn btn-outline btn-sm" data-lvl-cancel-delete="1">Hủy</button>' +
+                  '</div>' +
+                '</div>';
+            }
+
+            return (
+              '<div class="level-row-card" data-level-card-id="' + escapeHtml(lvl.level_id) + '">' +
+                '<div class="level-row-main">' + mainHtml + '</div>' +
+                '<div class="level-row-actions">' + actionsHtml + '</div>' +
+                deletePanelHtml +
+              '</div>'
+            );
+          }).join('');
+
+          listContainer.querySelectorAll('[data-lvl-edit]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              levelManagerUi.editingLevelId = btn.getAttribute('data-lvl-edit');
+              levelManagerUi.deletingLevelId = null;
+              renderManagePracticeLevelsModal();
+              const inp = listContainer.querySelector('[data-lvl-edit-input="' + levelManagerUi.editingLevelId + '"]');
+              if (inp) { inp.focus(); inp.select(); }
+            });
+          });
+
+          listContainer.querySelectorAll('[data-lvl-cancel-edit]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              levelManagerUi.editingLevelId = null;
+              renderManagePracticeLevelsModal();
+            });
+          });
+
+          listContainer.querySelectorAll('[data-lvl-save-edit]').forEach(function (btn) {
+            btn.addEventListener('click', async function () {
+              const lvlId = btn.getAttribute('data-lvl-save-edit');
+              const inp = listContainer.querySelector('[data-lvl-edit-input="' + lvlId + '"]');
+              const newName = inp ? inp.value.trim() : '';
+              if (!newName) {
+                showToast('Vui lòng nhập tên trình độ.');
+                if (inp) inp.focus();
+                return;
+              }
+              const oldLvlObj = levels.find(function (l) { return l.level_id === lvlId; });
+              const oldName = oldLvlObj ? oldLvlObj.level_name : '';
+              const res = await runWithLoading(btn, 'Đang lưu...', async function () {
+                return await window.StudySnapStore.savePracticeLevel(state, {
+                  level_id: lvlId,
+                  level_name: newName,
+                  sort_order: oldLvlObj ? oldLvlObj.sort_order : undefined
+                });
+              });
+              if (res && res.ok === false) {
+                showToast(res.error || 'Không thể cập nhật trình độ.');
+                return;
+              }
+              if (oldName && ui.practiceLevelFilter === ('level:' + oldName)) {
+                ui.practiceLevelFilter = 'level:' + newName;
+              }
+              levelManagerUi.editingLevelId = null;
+              renderManagePracticeLevelsModal();
+              renderTeacherPracticeTab();
+              showToast('Đã cập nhật trình độ "' + newName + '"!');
+            });
+          });
+
+          listContainer.querySelectorAll('[data-lvl-move]').forEach(function (btn) {
+            btn.addEventListener('click', async function () {
+              const lvlId = btn.getAttribute('data-lvl-id');
+              const dir = parseInt(btn.getAttribute('data-lvl-move'), 10);
+              const idx = levels.findIndex(function (l) { return l.level_id === lvlId; });
+              const swapIdx = idx + dir;
+              if (idx < 0 || swapIdx < 0 || swapIdx >= levels.length) return;
+              const cur = levels[idx];
+              const other = levels[swapIdx];
+              const curOrd = Number(cur.sort_order || (idx + 1) * 10);
+              const otherOrd = Number(other.sort_order || (swapIdx + 1) * 10);
+              const finalCurOrd = curOrd === otherOrd ? (swapIdx + 1) * 10 : otherOrd;
+              const finalOtherOrd = curOrd === otherOrd ? (idx + 1) * 10 : curOrd;
+              await runWithLoading(btn, 'Đang sắp xếp...', async function () {
+                await window.StudySnapStore.savePracticeLevel(state, { level_id: cur.level_id, level_name: cur.level_name, sort_order: finalCurOrd });
+                await window.StudySnapStore.savePracticeLevel(state, { level_id: other.level_id, level_name: other.level_name, sort_order: finalOtherOrd });
+              });
+              renderManagePracticeLevelsModal();
+              renderTeacherPracticeTab();
+            });
+          });
+
+          listContainer.querySelectorAll('[data-lvl-ask-delete]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              levelManagerUi.deletingLevelId = btn.getAttribute('data-lvl-ask-delete');
+              levelManagerUi.editingLevelId = null;
+              renderManagePracticeLevelsModal();
+            });
+          });
+
+          listContainer.querySelectorAll('[data-lvl-cancel-delete]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              levelManagerUi.deletingLevelId = null;
+              renderManagePracticeLevelsModal();
+            });
+          });
+
+          listContainer.querySelectorAll('[data-lvl-confirm-delete]').forEach(function (btn) {
+            btn.addEventListener('click', async function () {
+              const lvlId = btn.getAttribute('data-lvl-confirm-delete');
+              const lvlObj = levels.find(function (l) { return l.level_id === lvlId; });
+              const fbSel = listContainer.querySelector('[data-lvl-delete-fallback="' + lvlId + '"]');
+              const fallbackName = fbSel ? String(fbSel.value || '').trim() : '';
+              const res = await runWithLoading(btn, 'Đang xóa...', async function () {
+                return await window.StudySnapStore.deletePracticeLevel(state, lvlId, fallbackName);
+              });
+              if (res && res.ok === false) {
+                showToast(res.error || 'Không thể xóa trình độ.');
+                return;
+              }
+              if (lvlObj && ui.practiceLevelFilter === ('level:' + lvlObj.level_name)) {
+                ui.practiceLevelFilter = fallbackName ? ('level:' + fallbackName) : 'all';
+              }
+              levelManagerUi.deletingLevelId = null;
+              renderManagePracticeLevelsModal();
+              renderTeacherPracticeTab();
+              showToast('Đã xóa trình độ "' + (lvlObj ? lvlObj.level_name : '') + '"!');
+            });
+          });
+        }
+      }
+
+      // Sync dropdown filter & batch target inside quick-move panel
+      if (levelAssignFilter) {
+        const filterOpts = ['<option value="all">Tất cả đề (' + allExSorted.length + ')</option>']
+          .concat(levels.map(function (l) {
+            const cnt = countByLevelLower[String(l.level_name || '').trim().toLowerCase()] || 0;
+            return '<option value="' + escapeHtml('level:' + l.level_name) + '">' + escapeHtml(l.level_name + ' (' + cnt + ')') + '</option>';
+          }))
+          .concat(['<option value="level:__unassigned__">Chưa xếp trình độ (' + unassignedCount + ')</option>']);
+        levelAssignFilter.innerHTML = filterOpts.join('');
+        const validFilter = levelManagerUi.filterLevel === 'all' ||
+          levelManagerUi.filterLevel === 'level:__unassigned__' ||
+          levels.some(function (l) { return ('level:' + l.level_name) === levelManagerUi.filterLevel; });
+        if (!validFilter) levelManagerUi.filterLevel = 'all';
+        levelAssignFilter.value = levelManagerUi.filterLevel;
+      }
+
+      if (batchMoveTargetSel) {
+        const prevTarget = String(batchMoveTargetSel.value || '').trim();
+        populatePracticeLevelSelectOptions(batchMoveTargetSel, prevTarget || (levels[0] ? levels[0].level_name : ''), '(Chưa xếp trình độ)');
+      }
+
+      const normQuery = normalizeComboSearchText(levelManagerUi.searchQuery);
+      const filteredExercises = allExSorted.filter(function (ex) {
+        if (levelManagerUi.filterLevel !== 'all') {
+          if (inferPracticeLevelMeta(ex).key !== levelManagerUi.filterLevel) return false;
+        }
+        if (normQuery) {
+          const hay = normalizeComboSearchText((ex.lesson_tag || '') + ' ' + (ex.title || '') + ' ' + (ex.level_name || ''));
+          if (hay.indexOf(normQuery) === -1) return false;
+        }
+        return true;
+      });
+
+      const exListContainer = document.getElementById('practice-levels-exercises-list');
+      const visibleIds = filteredExercises.map(function (e) { return e.exercise_id; });
+      if (exListContainer) {
+        if (filteredExercises.length === 0) {
+          exListContainer.innerHTML = '<div style="padding:14px;text-align:center;color:var(--color-muted-foreground);">Không tìm thấy bài tập phù hợp.</div>';
+        } else {
+          exListContainer.innerHTML = filteredExercises.map(function (ex) {
+            const checked = levelManagerUi.selectedExIds.has(ex.exercise_id) ? ' checked' : '';
+            const curLvl = String(ex.level_name || '').trim();
+            const optsHtml = levels.map(function (l) {
+              const sel = l.level_name.toLowerCase() === curLvl.toLowerCase() ? ' selected' : '';
+              return '<option value="' + escapeHtml(l.level_name) + '"' + sel + '>' + escapeHtml(l.level_name) + '</option>';
+            }).join('') + '<option value=""' + (!curLvl ? ' selected' : '') + '>(Chưa xếp trình độ)</option>';
+            return (
+              '<div class="level-ex-item">' +
+                '<label class="level-ex-check-wrap">' +
+                  '<input type="checkbox" data-level-ex-check="' + escapeHtml(ex.exercise_id) + '"' + checked + '>' +
+                  '<span class="level-ex-title" title="' + escapeHtml(ex.title || '') + '">' +
+                    (ex.lesson_tag ? '[' + escapeHtml(ex.lesson_tag) + '] ' : '') +
+                    escapeHtml(ex.title || 'Bài luyện tập') +
+                  '</span>' +
+                '</label>' +
+                '<select class="form-control level-ex-inline-select" data-quick-move-ex-id="' + escapeHtml(ex.exercise_id) + '" aria-label="Đổi trình độ cho đề ' + escapeHtml(ex.title || '') + '">' +
+                  optsHtml +
+                '</select>' +
+              '</div>'
+            );
+          }).join('');
+
+          exListContainer.querySelectorAll('[data-level-ex-check]').forEach(function (chk) {
+            chk.addEventListener('change', function () {
+              const id = chk.getAttribute('data-level-ex-check');
+              if (chk.checked) levelManagerUi.selectedExIds.add(id);
+              else levelManagerUi.selectedExIds.delete(id);
+              updateLevelBatchSelectionUi(visibleIds);
+            });
+          });
+
+          exListContainer.querySelectorAll('[data-quick-move-ex-id]').forEach(function (sel) {
+            sel.addEventListener('change', async function () {
+              const exId = sel.getAttribute('data-quick-move-ex-id');
+              const targetLvl = String(sel.value || '').trim();
+              const res = await runWithLoading(sel, 'Đang chuyển...', async function () {
+                return await window.StudySnapStore.moveExercisesPracticeLevel(state, [exId], targetLvl);
+              });
+              if (res && res.ok === false) {
+                showToast(res.error || 'Không thể chuyển trình độ cho đề này.');
+                return;
+              }
+              ensurePracticeFilterIncludesExercise(exId);
+              renderManagePracticeLevelsModal();
+              renderTeacherPracticeTab();
+              showToast(targetLvl ? 'Đã chuyển đề vào trình độ "' + targetLvl + '"!' : 'Đã gỡ trình độ khỏi đề.');
+            });
+          });
+        }
+      }
+
+      updateLevelBatchSelectionUi(visibleIds);
+    }
+
+    function openManagePracticeLevelsModal() {
+      levelManagerUi.editingLevelId = null;
+      levelManagerUi.deletingLevelId = null;
+      levelManagerUi.selectedExIds.clear();
+      renderManagePracticeLevelsModal();
+      if (manageLevelsModal) {
+        manageLevelsModal.classList.add('is-open', 'is-visible');
+      }
+      setTimeout(function () {
+        if (inputNewLevel) inputNewLevel.focus();
+      }, 60);
+    }
+
+    if (btnManageLevels) {
+      btnManageLevels.addEventListener('click', openManagePracticeLevelsModal);
+    }
+    if (btnCloseLevelsModal) {
+      btnCloseLevelsModal.addEventListener('click', closeManagePracticeLevelsModal);
+    }
+    if (manageLevelsModal) {
+      manageLevelsModal.addEventListener('click', function (ev) {
+        if (ev.target === manageLevelsModal) closeManagePracticeLevelsModal();
+      });
+    }
+    if (formAddLevel) {
+      formAddLevel.addEventListener('submit', async function (ev) {
+        ev.preventDefault();
+        materializeImplicitPracticeLevelsIfNeeded();
+        const name = inputNewLevel ? inputNewLevel.value.trim() : '';
+        if (!name) {
+          showToast('Vui lòng nhập tên trình độ mới.');
+          if (inputNewLevel) inputNewLevel.focus();
+          return;
+        }
+        const btnAdd = document.getElementById('btn-submit-add-practice-level');
+        const res = await runWithLoading(btnAdd, 'Đang thêm...', async function () {
+          return await window.StudySnapStore.savePracticeLevel(state, { level_name: name });
+        });
+        if (res && res.ok === false) {
+          showToast(res.error || 'Không thể thêm trình độ.');
+          return;
+        }
+        if (inputNewLevel) inputNewLevel.value = '';
+        renderManagePracticeLevelsModal();
+        renderTeacherPracticeTab();
+        showToast('Đã thêm trình độ "' + name + '"!');
+      });
+    }
+    if (levelAssignSearch) {
+      levelAssignSearch.addEventListener('input', function () {
+        levelManagerUi.searchQuery = levelAssignSearch.value || '';
+        renderManagePracticeLevelsModal();
+      });
+    }
+    if (levelAssignFilter) {
+      levelAssignFilter.addEventListener('change', function () {
+        levelManagerUi.filterLevel = levelAssignFilter.value || 'all';
+        levelManagerUi.selectedExIds.clear();
+        renderManagePracticeLevelsModal();
+      });
+    }
+    if (chkLevelSelectAll) {
+      chkLevelSelectAll.addEventListener('change', function () {
+        const checkboxes = document.querySelectorAll('#practice-levels-exercises-list [data-level-ex-check]');
+        checkboxes.forEach(function (chk) {
+          const id = chk.getAttribute('data-level-ex-check');
+          chk.checked = chkLevelSelectAll.checked;
+          if (chkLevelSelectAll.checked) levelManagerUi.selectedExIds.add(id);
+          else levelManagerUi.selectedExIds.delete(id);
+        });
+        const visibleIds = Array.from(checkboxes).map(function (c) { return c.getAttribute('data-level-ex-check'); });
+        updateLevelBatchSelectionUi(visibleIds);
+      });
+    }
+    if (btnBatchMoveLevel) {
+      btnBatchMoveLevel.addEventListener('click', async function () {
+        const ids = Array.from(levelManagerUi.selectedExIds);
+        if (ids.length === 0) return;
+        const targetLvl = batchMoveTargetSel ? String(batchMoveTargetSel.value || '').trim() : '';
+        const res = await runWithLoading(btnBatchMoveLevel, 'Đang chuyển...', async function () {
+          return await window.StudySnapStore.moveExercisesPracticeLevel(state, ids, targetLvl);
+        });
+        if (res && res.ok === false) {
+          showToast(res.error || 'Không thể chuyển nhóm đề đã chọn.');
+          return;
+        }
+        levelManagerUi.selectedExIds.clear();
+        renderManagePracticeLevelsModal();
+        renderTeacherPracticeTab();
+        showToast(
+          targetLvl
+            ? 'Đã chuyển ' + ids.length + ' đề vào trình độ "' + targetLvl + '"!'
+            : 'Đã gỡ trình độ khỏi ' + ids.length + ' đề!'
+        );
       });
     }
 

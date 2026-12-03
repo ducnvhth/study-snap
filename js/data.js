@@ -845,6 +845,9 @@ window.StudySnapLoading = (function () {
     submitPracticeExercise: 'Đang nộp bài luyện tập cuối buổi...',
     savePracticeExercise: 'Đang lưu đề luyện tập...',
     deletePracticeExercise: 'Đang chuyển đề vào kho lưu trữ...',
+    savePracticeLevel: 'Đang lưu trình độ...',
+    deletePracticeLevel: 'Đang xóa trình độ...',
+    moveExercisesPracticeLevel: 'Đang chuyển đề vào trình độ...',
     gradeManualTranslation: 'Đang lưu điểm chấm câu dịch...',
     addAssignment: 'Đang giao bài tập mới...',
     updateAssignmentRequireMedia: 'Đang cập nhật loại bài nộp BVN...',
@@ -904,6 +907,18 @@ window.StudySnapLoading = (function () {
     deletePracticeExercise: {
       title: 'Đang xóa đề luyện tập...',
       desc: 'Vui lòng đợi hệ thống đồng bộ thay đổi.'
+    },
+    savePracticeLevel: {
+      title: 'Đang lưu trình độ...',
+      desc: 'Hệ thống đang cập nhật danh sách trình độ và đồng bộ bài tập.'
+    },
+    deletePracticeLevel: {
+      title: 'Đang xóa trình độ...',
+      desc: 'Hệ thống đang cập nhật danh sách trình độ trên máy chủ.'
+    },
+    moveExercisesPracticeLevel: {
+      title: 'Đang chuyển đề vào trình độ...',
+      desc: 'Hệ thống đang cập nhật phân loại trình độ cho các đề đã chọn.'
     },
     gradeManualTranslation: {
       title: 'Đang lưu điểm chấm câu dịch...',
@@ -1950,6 +1965,7 @@ window.StudySnapStore = (function () {
         if (pe.updated_at) foundEx.updated_at = pe.updated_at;
         if (pe.title) foundEx.title = pe.title;
         if (pe.lesson_tag) foundEx.lesson_tag = pe.lesson_tag;
+        if (pe.level_name !== undefined) foundEx.level_name = String(pe.level_name || '').trim();
         if (pe.total_score !== undefined) foundEx.total_score = pe.total_score;
         syncLinkedPracticeAssignments(stateObj, foundEx);
       }
@@ -2003,6 +2019,47 @@ window.StudySnapStore = (function () {
         if (stu.has_viewable_password !== undefined) {
           foundStu.has_viewable_password = Boolean(stu.has_viewable_password);
         }
+      }
+    } else if (action === 'savePracticeLevel') {
+      if (Array.isArray(json.practiceLevels)) {
+        stateObj.practiceLevels = json.practiceLevels.slice();
+        stateObj.hasExplicitPracticeLevels = true;
+      }
+      if (json.previousLevelName && json.practiceLevel && json.practiceLevel.level_name && Array.isArray(stateObj.practiceExercises)) {
+        const prevLow = String(json.previousLevelName || '').trim().toLowerCase();
+        const nextName = String(json.practiceLevel.level_name || '').trim();
+        if (prevLow && nextName && prevLow !== nextName.toLowerCase()) {
+          stateObj.practiceExercises.forEach(function (ex) {
+            if (ex && String(ex.level_name || '').trim().toLowerCase() === prevLow) {
+              ex.level_name = nextName;
+            }
+          });
+        }
+      }
+    } else if (action === 'deletePracticeLevel') {
+      if (Array.isArray(json.practiceLevels)) {
+        stateObj.practiceLevels = json.practiceLevels.slice();
+        stateObj.hasExplicitPracticeLevels = true;
+      }
+      if (json.deletedLevelName && Array.isArray(stateObj.practiceExercises)) {
+        const delLow = String(json.deletedLevelName || '').trim().toLowerCase();
+        const fallback = String(json.fallbackLevelName || '').trim();
+        stateObj.practiceExercises.forEach(function (ex) {
+          if (ex && String(ex.level_name || '').trim().toLowerCase() === delLow) {
+            ex.level_name = fallback;
+          }
+        });
+      }
+    } else if (action === 'moveExercisesPracticeLevel') {
+      const movedIds = Array.isArray(json.exercise_ids) ? json.exercise_ids : [];
+      const nextLvl = String(json.level_name || '').trim();
+      if (movedIds.length > 0 && Array.isArray(stateObj.practiceExercises)) {
+        const idSet = new Set(movedIds.map(function (id) { return String(id || '').trim(); }));
+        stateObj.practiceExercises.forEach(function (ex) {
+          if (ex && idSet.has(String(ex.exercise_id || '').trim())) {
+            ex.level_name = nextLvl;
+          }
+        });
       }
     } else if (action === 'resetStudentPassword' && json.student) {
       const stu = json.student;
@@ -2235,12 +2292,26 @@ window.StudySnapStore = (function () {
           exercise_id: pe.exercise_id,
           title: pe.title,
           lesson_tag: pe.lesson_tag,
+          level_name: String(pe.level_name || '').trim(),
           total_score: Number(pe.total_score) || 35,
           thresholds: typeof pe.thresholds_json === 'string' ? JSON.parse(pe.thresholds_json || '{}') : (pe.thresholds || { very_good: 31, good: 25 }),
           sections: typeof pe.sections_json === 'string' ? JSON.parse(pe.sections_json || '[]') : (pe.sections || []),
           created_at: formatCleanDate(pe.created_at) || ''
         };
       });
+    }
+    if (Array.isArray(remoteData.practiceLevels)) {
+      stateObj.practiceLevels = remoteData.practiceLevels
+        .map(function (pl, idx) {
+          return {
+            level_id: String((pl && pl.level_id) || ''),
+            level_name: String((pl && pl.level_name) || '').trim(),
+            sort_order: Number((pl && pl.sort_order) || (idx + 1) * 10),
+            created_at: formatCleanDate(pl && pl.created_at) || ''
+          };
+        })
+        .filter(function (pl) { return Boolean(pl.level_name); });
+      stateObj.hasExplicitPracticeLevels = true;
     }
     if (Array.isArray(stateObj.lessons)) {
       stateObj.lessons = stateObj.lessons.filter(function (l) {
@@ -3307,6 +3378,117 @@ window.StudySnapStore = (function () {
     });
   }
 
+  async function savePracticeLevel(stateObj, levelObj) {
+    const cleanName = String((levelObj && levelObj.level_name) || '').trim().slice(0, 80);
+    if (!cleanName) {
+      return { ok: false, error: 'Vui lòng nhập tên trình độ.' };
+    }
+    const levelId = String((levelObj && levelObj.level_id) || '').trim();
+    const sortOrder = levelObj && levelObj.sort_order !== undefined && levelObj.sort_order !== ''
+      ? Number(levelObj.sort_order)
+      : undefined;
+
+    if (!Array.isArray(stateObj.practiceLevels)) stateObj.practiceLevels = [];
+    stateObj.hasExplicitPracticeLevels = true;
+    const dup = stateObj.practiceLevels.find(function (l) {
+      return l && String(l.level_name || '').trim().toLowerCase() === cleanName.toLowerCase() && (!levelId || String(l.level_id || '') !== levelId);
+    });
+    if (dup) {
+      return { ok: false, error: 'Trình độ "' + cleanName + '" đã tồn tại.' };
+    }
+
+    let previousName = '';
+    const existingIdx = levelId
+      ? stateObj.practiceLevels.findIndex(function (l) { return l && String(l.level_id || '') === levelId; })
+      : -1;
+    if (existingIdx >= 0) {
+      previousName = String(stateObj.practiceLevels[existingIdx].level_name || '').trim();
+      stateObj.practiceLevels[existingIdx].level_name = cleanName;
+      if (Number.isFinite(sortOrder)) {
+        stateObj.practiceLevels[existingIdx].sort_order = sortOrder;
+      }
+      if (previousName && previousName !== cleanName && Array.isArray(stateObj.practiceExercises)) {
+        stateObj.practiceExercises.forEach(function (ex) {
+          if (ex && String(ex.level_name || '').trim().toLowerCase() === previousName.toLowerCase()) {
+            ex.level_name = cleanName;
+          }
+        });
+      }
+    } else {
+      const nextSort = Number.isFinite(sortOrder)
+        ? sortOrder
+        : stateObj.practiceLevels.reduce(function (mx, l) { return Math.max(mx, Number(l.sort_order || 0)); }, 0) + 10;
+      stateObj.practiceLevels.push({
+        level_id: levelId || ('LVL_' + Date.now()),
+        level_name: cleanName,
+        sort_order: nextSort
+      });
+    }
+    stateObj.practiceLevels.sort(function (a, b) {
+      return Number(a.sort_order || 100) - Number(b.sort_order || 100);
+    });
+    saveState(stateObj);
+
+    return await syncPostToGas(stateObj, {
+      action: 'savePracticeLevel',
+      level_id: levelId || undefined,
+      level_name: cleanName,
+      sort_order: Number.isFinite(sortOrder) ? sortOrder : undefined
+    });
+  }
+
+  async function deletePracticeLevel(stateObj, levelId, fallbackLevelName) {
+    const cleanId = String(levelId || '').trim();
+    const cleanFallback = String(fallbackLevelName || '').trim();
+    if (!cleanId) return { ok: false, error: 'Thiếu mã trình độ cần xóa.' };
+    if (!Array.isArray(stateObj.practiceLevels)) stateObj.practiceLevels = [];
+    stateObj.hasExplicitPracticeLevels = true;
+    const found = stateObj.practiceLevels.find(function (l) {
+      return l && String(l.level_id || '').trim() === cleanId;
+    });
+    const deletedNameLower = found ? String(found.level_name || '').trim().toLowerCase() : '';
+    stateObj.practiceLevels = stateObj.practiceLevels.filter(function (l) {
+      return l && String(l.level_id || '').trim() !== cleanId;
+    });
+    if (deletedNameLower && Array.isArray(stateObj.practiceExercises)) {
+      stateObj.practiceExercises.forEach(function (ex) {
+        if (ex && String(ex.level_name || '').trim().toLowerCase() === deletedNameLower) {
+          ex.level_name = cleanFallback;
+        }
+      });
+    }
+    saveState(stateObj);
+    return await syncPostToGas(stateObj, {
+      action: 'deletePracticeLevel',
+      level_id: cleanId,
+      fallback_level_name: cleanFallback
+    });
+  }
+
+  async function moveExercisesPracticeLevel(stateObj, exerciseIds, levelName) {
+    const ids = Array.from(new Set((Array.isArray(exerciseIds) ? exerciseIds : []).map(function (id) {
+      return String(id || '').trim();
+    }).filter(Boolean)));
+    const targetLevel = String(levelName || '').trim().slice(0, 80);
+    if (ids.length === 0) {
+      return { ok: false, error: 'Vui lòng chọn ít nhất một bài tập để chuyển.' };
+    }
+    const idSet = new Set(ids);
+    if (Array.isArray(stateObj.practiceExercises)) {
+      stateObj.practiceExercises.forEach(function (ex) {
+        if (ex && idSet.has(String(ex.exercise_id || '').trim())) {
+          ex.level_name = targetLevel;
+        }
+      });
+    }
+    saveState(stateObj);
+    return await syncPostToGas(stateObj, {
+      action: 'moveExercisesPracticeLevel',
+      exercise_ids: ids,
+      level_name: targetLevel
+    });
+  }
+
   async function fetchRecycleBin(stateObj) {
     if (!canProbeD1Endpoint()) {
       return { ok: false, error: 'Kho lưu trữ cần kết nối máy chủ Cloudflare D1.' };
@@ -4067,6 +4249,9 @@ window.StudySnapStore = (function () {
     submitPracticeExercise: submitPracticeExercise,
     savePracticeExercise: savePracticeExercise,
     deletePracticeExercise: deletePracticeExercise,
+    savePracticeLevel: savePracticeLevel,
+    deletePracticeLevel: deletePracticeLevel,
+    moveExercisesPracticeLevel: moveExercisesPracticeLevel,
     fetchRecycleBin: fetchRecycleBin,
     restoreFromRecycleBin: restoreFromRecycleBin,
     purgeRecycleBinItem: purgeRecycleBinItem,

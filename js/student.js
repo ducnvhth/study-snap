@@ -2638,8 +2638,23 @@
     const tag = String((ex && ex.lesson_tag) || '').trim();
     const title = String((ex && ex.title) || '').trim();
     const text = (tag + ' ' + title).trim();
+    const explicitLvl = String((ex && ex.level_name) || '').trim();
+    const cfgLevels = Array.isArray(state.practiceLevels) ? state.practiceLevels : [];
     let levelOrder = 10;
-    if (/boya|博雅/i.test(text)) {
+    let explicitGroupLabel = '';
+    if (explicitLvl) {
+      explicitGroupLabel = explicitLvl;
+      const lvlIdx = cfgLevels.findIndex(function (pl) {
+        return pl && String(pl.level_name || '').trim().toLowerCase() === explicitLvl.toLowerCase();
+      });
+      if (lvlIdx >= 0) {
+        levelOrder = Number(cfgLevels[lvlIdx].sort_order || (lvlIdx + 1) * 10);
+      } else {
+        const hskM = explicitLvl.match(/hsk\s*([1-6])/i);
+        const boyaM = explicitLvl.match(/boya\s*([12])/i);
+        levelOrder = hskM ? Number(hskM[1]) * 10 : (boyaM ? 40 + Number(boyaM[1]) : 80);
+      }
+    } else if (/boya|博雅/i.test(text)) {
       levelOrder = 40;
     } else {
       const hskMatch = text.match(/hsk\s*([1-6])/i);
@@ -2668,7 +2683,7 @@
     } else if (baiMatch) {
       num = parseInt(baiMatch[1], 10) || 999;
     }
-    return { levelOrder: levelOrder, trackRank: trackRank, num: num, title: title };
+    return { levelOrder: levelOrder, trackRank: trackRank, num: num, title: title, explicitGroupLabel: explicitGroupLabel };
   }
 
   function getVisiblePracticeExercises(student) {
@@ -3197,6 +3212,13 @@
   function getStudentPracticeGroupMeta(ex, multiLevel) {
     const w = getStudentPracticeSortWeight(ex);
     if (multiLevel) {
+      if (w.explicitGroupLabel) {
+        const prefixFree = /^(trình độ|giáo trình)/i.test(w.explicitGroupLabel);
+        return {
+          key: 'lvl:' + w.explicitGroupLabel.toLowerCase(),
+          label: prefixFree ? w.explicitGroupLabel : 'Trình độ ' + w.explicitGroupLabel
+        };
+      }
       if (w.levelOrder === 40) return { key: 'lvl:boya', label: 'Giáo trình Boya' };
       const lvlNum = Math.round(w.levelOrder / 10);
       return { key: 'lvl:hsk' + lvlNum, label: 'Trình độ HSK ' + lvlNum };

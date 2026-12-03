@@ -15,7 +15,8 @@ const SCHEMA_TABLE_STATEMENTS = [
   "CREATE TABLE IF NOT EXISTS submissions (submission_id TEXT PRIMARY KEY, assignment_id TEXT NOT NULL, student_id TEXT NOT NULL, submitted_at TEXT NOT NULL DEFAULT '', student_note TEXT NOT NULL DEFAULT '', media_type TEXT NOT NULL DEFAULT 'audio', media_url TEXT NOT NULL DEFAULT '', media_duration TEXT NOT NULL DEFAULT '01:00', status TEXT NOT NULL DEFAULT 'submitted', score TEXT NOT NULL DEFAULT '', teacher_comment TEXT NOT NULL DEFAULT '', teacher_voice_url TEXT NOT NULL DEFAULT '', teacher_voice_duration TEXT NOT NULL DEFAULT '', graded_at TEXT NOT NULL DEFAULT '', practice_count INTEGER NOT NULL DEFAULT 0, attempt_number INTEGER NOT NULL DEFAULT 1)",
   "CREATE TABLE IF NOT EXISTS exit_tickets (record_id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL, student_id TEXT NOT NULL, student_name TEXT NOT NULL DEFAULT '', score REAL NOT NULL DEFAULT 0, total REAL NOT NULL DEFAULT 0, submitted_at TEXT NOT NULL DEFAULT '', answers_json TEXT NOT NULL DEFAULT '[]')",
   "CREATE TABLE IF NOT EXISTS vocabulary (vocab_id TEXT PRIMARY KEY, lesson_id TEXT NOT NULL, lesson_title TEXT NOT NULL DEFAULT '', word TEXT NOT NULL, ipa TEXT NOT NULL DEFAULT '', part_of_speech TEXT NOT NULL DEFAULT '', meaning_vi TEXT NOT NULL DEFAULT '', example_en TEXT NOT NULL DEFAULT '', example_vi TEXT NOT NULL DEFAULT '')",
-  "CREATE TABLE IF NOT EXISTS practice_exercises (exercise_id TEXT PRIMARY KEY, title TEXT NOT NULL, lesson_tag TEXT NOT NULL DEFAULT '', total_score REAL NOT NULL DEFAULT 35, thresholds_json TEXT NOT NULL DEFAULT '{\"very_good\":31,\"good\":25}', sections_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT '')",
+  "CREATE TABLE IF NOT EXISTS practice_exercises (exercise_id TEXT PRIMARY KEY, title TEXT NOT NULL, lesson_tag TEXT NOT NULL DEFAULT '', level_name TEXT NOT NULL DEFAULT '', total_score REAL NOT NULL DEFAULT 35, thresholds_json TEXT NOT NULL DEFAULT '{\"very_good\":31,\"good\":25}', sections_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT '')",
+  "CREATE TABLE IF NOT EXISTS practice_levels (level_id TEXT PRIMARY KEY, level_name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 100, created_at TEXT NOT NULL DEFAULT '')",
   "CREATE TABLE IF NOT EXISTS practice_submissions (submission_id TEXT PRIMARY KEY, exercise_id TEXT NOT NULL, student_id TEXT NOT NULL, student_name TEXT NOT NULL DEFAULT '', total_score REAL NOT NULL DEFAULT 0, max_score REAL NOT NULL DEFAULT 35, rating TEXT NOT NULL DEFAULT '', submitted_at TEXT NOT NULL DEFAULT '', section_scores_json TEXT NOT NULL DEFAULT '{}', answers_json TEXT NOT NULL DEFAULT '{}', manual_grades_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'submitted')",
   "CREATE TABLE IF NOT EXISTS auth_sessions (session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, role TEXT NOT NULL, refresh_hash TEXT NOT NULL, prev_refresh_hash TEXT NOT NULL DEFAULT '', prev_refresh_until INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, user_agent TEXT NOT NULL DEFAULT '')",
   'CREATE TABLE IF NOT EXISTS login_attempts (attempt_key TEXT PRIMARY KEY, fail_count INTEGER NOT NULL DEFAULT 0, first_fail_at INTEGER NOT NULL, locked_until INTEGER NOT NULL DEFAULT 0)',
@@ -985,11 +986,12 @@ async function restoreRecycleBinRecord(db, archiveId, operatorId) {
     }
     stmts.push(
       db
-        .prepare('INSERT OR REPLACE INTO practice_exercises (exercise_id, title, lesson_tag, total_score, thresholds_json, sections_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .prepare('INSERT OR REPLACE INTO practice_exercises (exercise_id, title, lesson_tag, level_name, total_score, thresholds_json, sections_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .bind(
           String(ex.exercise_id),
           String(ex.title || 'Bài tập đã khôi phục'),
           String(ex.lesson_tag || 'Bài 1'),
+          String(ex.level_name || ''),
           Number(ex.total_score) || 35,
           String(ex.thresholds_json || '{"very_good":31,"good":25}'),
           String(ex.sections_json || '[]'),
@@ -1379,7 +1381,104 @@ async function ensureSchema(db) {
   } catch (e) {
     // Column password_enc already exists
   }
+  try {
+    await db.prepare("ALTER TABLE practice_exercises ADD COLUMN level_name TEXT NOT NULL DEFAULT ''").run();
+  } catch (e) {
+    // Column level_name already exists
+  }
+  await seedPracticeLevelsIfNeeded(db);
   initializedDatabases.add(db);
+}
+
+function inferServerPracticeLevelInfo(exRow, practiceAssignments) {
+  const explicit = String((exRow && exRow.level_name) || '').trim();
+  if (explicit) {
+    const hskM = explicit.match(/hsk\s*([1-6])/i);
+    const boyaM = explicit.match(/boya\s*([12])/i);
+    const ord = hskM ? Number(hskM[1]) * 10 : (boyaM ? 40 + Number(boyaM[1]) : 80);
+    return { name: explicit, order: ord };
+  }
+  const text = (String((exRow && exRow.title) || '') + ' ' + String((exRow && exRow.lesson_tag) || '')).trim();
+  if (/boya|博雅/i.test(text)) {
+    const volM = text.match(/boya\s*([12])|t[ậa]p\s*([12])/i);
+    const vol = (volM && (volM[1] || volM[2])) || '1';
+    return { name: 'Boya ' + vol, order: 40 + Number(vol) };
+  }
+  const hskM = text.match(/hsk\s*([1-6])/i);
+  if (hskM) {
+    const n = hskM[1];
+    return { name: 'HSK ' + n, order: Number(n) * 10 };
+  }
+  const exId = String((exRow && exRow.exercise_id) || '').trim();
+  const linked = (practiceAssignments || []).filter(function (a) {
+    return String(a.exercise_id || '').trim() === exId;
+  });
+  for (let i = 0; i < linked.length; i++) {
+    const clsM = String(linked[i].class_name || '').match(/hsk\s*([1-6])/i);
+    if (clsM) {
+      return { name: 'HSK ' + clsM[1], order: Number(clsM[1]) * 10 };
+    }
+  }
+  return { name: 'HSK 1', order: 10 };
+}
+
+async function seedPracticeLevelsIfNeeded(db) {
+  const seededRow = await db.prepare("SELECT value FROM app_meta WHERE key = 'practice_levels_seeded' LIMIT 1").first();
+  if (seededRow && String(seededRow.value) === '1') return;
+
+  const [lvlRes, exRes, asgRes] = await db.batch([
+    db.prepare('SELECT COUNT(*) AS cnt FROM practice_levels'),
+    db.prepare('SELECT exercise_id, title, lesson_tag, level_name FROM practice_exercises ORDER BY rowid ASC'),
+    db.prepare("SELECT exercise_id, class_name FROM assignments WHERE require_media = 'practice'")
+  ]);
+
+  const lvlCount = lvlRes && lvlRes.results && lvlRes.results[0] ? Number(lvlRes.results[0].cnt || 0) : 0;
+  const exRows = exRes && Array.isArray(exRes.results) ? exRes.results : [];
+  const asgRows = asgRes && Array.isArray(asgRes.results) ? asgRes.results : [];
+
+  if (lvlCount > 0) {
+    await db.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('practice_levels_seeded', '1')").run();
+    return;
+  }
+
+  if (exRows.length === 0) return;
+
+  const levelMap = {};
+  const stmts = [];
+  const nowStr = formatViDate();
+
+  exRows.forEach(function (ex) {
+    const info = inferServerPracticeLevelInfo(ex, asgRows);
+    const key = info.name.toLowerCase();
+    if (!levelMap[key]) {
+      levelMap[key] = {
+        level_id: makeShortId('LVL'),
+        level_name: info.name,
+        sort_order: info.order
+      };
+    }
+    if (!String(ex.level_name || '').trim()) {
+      stmts.push(
+        db.prepare('UPDATE practice_exercises SET level_name = ? WHERE exercise_id = ?').bind(info.name, ex.exercise_id)
+      );
+    }
+  });
+
+  Object.values(levelMap)
+    .sort(function (a, b) { return a.sort_order - b.sort_order; })
+    .forEach(function (lvl, idx) {
+      stmts.push(
+        db
+          .prepare('INSERT OR REPLACE INTO practice_levels (level_id, level_name, sort_order, created_at) VALUES (?, ?, ?, ?)')
+          .bind(lvl.level_id, lvl.level_name, (idx + 1) * 10, nowStr)
+      );
+    });
+
+  stmts.push(
+    db.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('practice_levels_seeded', '1')")
+  );
+
+  await runBatchedStatements(db, stmts, 25);
 }
 
 async function getMetaMap(db) {
@@ -1470,8 +1569,9 @@ async function getBootstrapData(db, metaOverride, session) {
     db.prepare('SELECT submission_id, assignment_id, student_id, submitted_at, student_note, media_type, media_url, media_duration, status, score, teacher_comment, teacher_voice_url, teacher_voice_duration, graded_at, practice_count, COALESCE(attempt_number, 1) AS attempt_number FROM submissions ORDER BY COALESCE(attempt_number, 1) ASC, rowid ASC'),
     db.prepare('SELECT record_id, ticket_id, student_id, student_name, score, total, submitted_at, answers_json FROM exit_tickets ORDER BY rowid ASC'),
     db.prepare('SELECT vocab_id, lesson_id, lesson_title, word, ipa, part_of_speech, meaning_vi, example_en, example_vi FROM vocabulary ORDER BY rowid ASC'),
-    db.prepare('SELECT exercise_id, title, lesson_tag, total_score, thresholds_json, sections_json, created_at FROM practice_exercises ORDER BY rowid ASC'),
-    db.prepare('SELECT submission_id, exercise_id, student_id, student_name, total_score, max_score, rating, submitted_at, section_scores_json, answers_json, manual_grades_json, status FROM practice_submissions ORDER BY rowid ASC')
+    db.prepare('SELECT exercise_id, title, lesson_tag, level_name, total_score, thresholds_json, sections_json, created_at FROM practice_exercises ORDER BY rowid ASC'),
+    db.prepare('SELECT submission_id, exercise_id, student_id, student_name, total_score, max_score, rating, submitted_at, section_scores_json, answers_json, manual_grades_json, status FROM practice_submissions ORDER BY rowid ASC'),
+    db.prepare('SELECT level_id, level_name, sort_order, created_at FROM practice_levels ORDER BY sort_order ASC, rowid ASC')
   ];
   if (isTeacherUser) {
     queries.push(db.prepare('SELECT COUNT(*) AS cnt FROM recycle_bin WHERE expires_at_ms > ?').bind(Date.now()));
@@ -1543,7 +1643,8 @@ async function getBootstrapData(db, metaOverride, session) {
       exitTicketLogs: myExitLogs,
       vocabulary: rows(6),
       practiceExercises: myExercises,
-      practiceSubmissions: myPracticeSubs
+      practiceSubmissions: myPracticeSubs,
+      practiceLevels: rows(9)
     };
   }
 
@@ -1568,7 +1669,8 @@ async function getBootstrapData(db, metaOverride, session) {
     vocabulary: rows(6),
     practiceExercises: rows(7),
     practiceSubmissions: rows(8),
-    recycleBinCount: isTeacherUser && rows(9)[0] ? Number(rows(9)[0].cnt || 0) : 0
+    practiceLevels: rows(9),
+    recycleBinCount: isTeacherUser && rows(10)[0] ? Number(rows(10)[0].cnt || 0) : 0
   };
 }
 
@@ -1709,7 +1811,8 @@ async function handleImportFromBootstrapData(db, payload, session, env) {
       db.prepare('DELETE FROM exit_tickets'),
       db.prepare('DELETE FROM vocabulary'),
       db.prepare('DELETE FROM practice_exercises'),
-      db.prepare('DELETE FROM practice_submissions')
+      db.prepare('DELETE FROM practice_submissions'),
+      db.prepare('DELETE FROM practice_levels')
     );
   }
 
@@ -1867,6 +1970,22 @@ async function handleImportFromBootstrapData(db, payload, session, env) {
     );
   });
 
+  const practiceLevels = Array.isArray(src.practiceLevels) ? src.practiceLevels : [];
+  practiceLevels.forEach(function (pl, idx) {
+    const lvlName = String((pl && pl.level_name) || '').trim();
+    if (!lvlName) return;
+    statements.push(
+      db
+        .prepare('INSERT OR REPLACE INTO practice_levels (level_id, level_name, sort_order, created_at) VALUES (?, ?, ?, ?)')
+        .bind(
+          String(pl.level_id || makeShortId('LVL')),
+          lvlName,
+          Number(pl.sort_order) || (idx + 1) * 10,
+          String(pl.created_at || formatViDate())
+        )
+    );
+  });
+
   const practiceExercises = Array.isArray(src.practiceExercises) ? src.practiceExercises : [];
   practiceExercises.forEach(function (pe, idx) {
     const thresholdsJson =
@@ -1877,11 +1996,12 @@ async function handleImportFromBootstrapData(db, payload, session, env) {
       typeof pe.sections === 'object' ? JSON.stringify(pe.sections) : String(pe.sections_json || '[]');
     statements.push(
       db
-        .prepare('INSERT OR REPLACE INTO practice_exercises (exercise_id, title, lesson_tag, total_score, thresholds_json, sections_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .prepare('INSERT OR REPLACE INTO practice_exercises (exercise_id, title, lesson_tag, level_name, total_score, thresholds_json, sections_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .bind(
           String(pe.exercise_id || ('EX_' + (idx + 1))),
           String(pe.title || 'Bài tập mới'),
           String(pe.lesson_tag || 'Bài 1'),
+          String(pe.level_name || ''),
           Number(pe.total_score) || 35,
           thresholdsJson,
           sectionsJson,
@@ -3388,6 +3508,9 @@ export async function handleApiRequest(request, env, ctx) {
       'gradeManualTranslation',
       'savePracticeExercise',
       'deletePracticeExercise',
+      'savePracticeLevel',
+      'deletePracticeLevel',
+      'moveExercisesPracticeLevel',
       'restoreFromRecycleBin',
       'purgeRecycleBinItem'
     ]);
@@ -4585,6 +4708,9 @@ export async function handleApiRequest(request, env, ctx) {
         .prepare('SELECT * FROM practice_exercises WHERE TRIM(exercise_id) = ? LIMIT 1')
         .bind(exId)
         .first();
+      const cleanLevelName = String(
+        ex.level_name !== undefined ? ex.level_name : (prevEx && prevEx.level_name ? prevEx.level_name : '')
+      ).trim();
       const saveStmts = [];
       let revisionArchiveId = '';
 
@@ -4661,8 +4787,8 @@ export async function handleApiRequest(request, env, ctx) {
 
       saveStmts.push(
         db
-          .prepare('INSERT OR REPLACE INTO practice_exercises (exercise_id, title, lesson_tag, total_score, thresholds_json, sections_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-          .bind(exId, cleanTitle, cleanTag, totalScore, thresholdsJson, sectionsJson, nowStr),
+          .prepare('INSERT OR REPLACE INTO practice_exercises (exercise_id, title, lesson_tag, level_name, total_score, thresholds_json, sections_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(exId, cleanTitle, cleanTag, cleanLevelName, totalScore, thresholdsJson, sectionsJson, nowStr),
         db
           .prepare("UPDATE assignments SET title = ?, lesson_tag = ? WHERE TRIM(exercise_id) = ? AND (TRIM(require_media) = 'practice' OR TRIM(require_media) = '')")
           .bind(formattedAsgTitle, cleanTag, exId)
@@ -4754,6 +4880,7 @@ export async function handleApiRequest(request, env, ctx) {
           exercise_id: exId,
           title: cleanTitle,
           lesson_tag: cleanTag,
+          level_name: cleanLevelName,
           total_score: totalScore,
           thresholds: typeof ex.thresholds === 'object' ? ex.thresholds : undefined,
           sections: Array.isArray(ex.sections) ? ex.sections : undefined,
@@ -4828,6 +4955,114 @@ export async function handleApiRequest(request, env, ctx) {
         exercise_id: exId,
         archive_id: archiveId,
         deletedMediaUrls: []
+      });
+    }
+
+    if (action === 'savePracticeLevel') {
+      const levelName = String(payload.level_name || '').trim().slice(0, 80);
+      if (!levelName) {
+        return respond(jsonResponse({ ok: false, error: 'Vui lòng nhập tên trình độ.' }, 400));
+      }
+      const requestedId = String(payload.level_id || '').trim();
+      const dupCheck = await db
+        .prepare('SELECT level_id, level_name FROM practice_levels WHERE LOWER(TRIM(level_name)) = LOWER(TRIM(?)) LIMIT 1')
+        .bind(levelName)
+        .first();
+      if (dupCheck && (!requestedId || String(dupCheck.level_id).trim() !== requestedId)) {
+        return respond(jsonResponse({ ok: false, error: 'Trình độ "' + levelName + '" đã tồn tại.' }, 400));
+      }
+
+      const prevRow = requestedId
+        ? await db.prepare('SELECT level_id, level_name, sort_order, created_at FROM practice_levels WHERE TRIM(level_id) = ? LIMIT 1').bind(requestedId).first()
+        : null;
+
+      let sortOrder = Number(payload.sort_order);
+      if (!Number.isFinite(sortOrder)) {
+        if (prevRow && Number.isFinite(Number(prevRow.sort_order))) {
+          sortOrder = Number(prevRow.sort_order);
+        } else {
+          const maxRow = await db.prepare('SELECT MAX(sort_order) AS mx FROM practice_levels').first();
+          sortOrder = ((maxRow && Number(maxRow.mx)) || 0) + 10;
+        }
+      }
+
+      const finalId = (prevRow && prevRow.level_id) || requestedId || makeShortId('LVL');
+      const createdAt = (prevRow && prevRow.created_at) || formatViDate();
+      const stmts = [
+        db
+          .prepare('INSERT OR REPLACE INTO practice_levels (level_id, level_name, sort_order, created_at) VALUES (?, ?, ?, ?)')
+          .bind(finalId, levelName, sortOrder, createdAt),
+        db.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('practice_levels_seeded', '1')")
+      ];
+      if (prevRow && String(prevRow.level_name || '').trim() !== levelName) {
+        stmts.push(
+          db
+            .prepare('UPDATE practice_exercises SET level_name = ? WHERE LOWER(TRIM(level_name)) = LOWER(TRIM(?))')
+            .bind(levelName, String(prevRow.level_name || '').trim())
+        );
+      }
+      await db.batch(stmts);
+
+      const allLvlsRes = await db.prepare('SELECT level_id, level_name, sort_order, created_at FROM practice_levels ORDER BY sort_order ASC, rowid ASC').all();
+      const allLvls = allLvlsRes && Array.isArray(allLvlsRes.results) ? allLvlsRes.results : [];
+      return await mutate({
+        practiceLevel: { level_id: finalId, level_name: levelName, sort_order: sortOrder, created_at: createdAt },
+        previousLevelName: prevRow ? String(prevRow.level_name || '') : '',
+        practiceLevels: allLvls
+      });
+    }
+
+    if (action === 'deletePracticeLevel') {
+      const levelId = String(payload.level_id || '').trim();
+      if (!levelId) {
+        return respond(jsonResponse({ ok: false, error: 'Thiếu mã trình độ cần xóa.' }, 400));
+      }
+      const existingLvl = await db
+        .prepare('SELECT level_id, level_name FROM practice_levels WHERE TRIM(level_id) = ? LIMIT 1')
+        .bind(levelId)
+        .first();
+      if (!existingLvl) {
+        return respond(jsonResponse({ ok: false, error: 'Không tìm thấy trình độ cần xóa.' }, 404));
+      }
+      const fallbackLevelName = String(payload.fallback_level_name || '').trim();
+      const targetFallback = fallbackLevelName && fallbackLevelName.toLowerCase() !== String(existingLvl.level_name || '').trim().toLowerCase()
+        ? fallbackLevelName
+        : '';
+
+      await db.batch([
+        db.prepare('DELETE FROM practice_levels WHERE TRIM(level_id) = ?').bind(levelId),
+        db
+          .prepare('UPDATE practice_exercises SET level_name = ? WHERE LOWER(TRIM(level_name)) = LOWER(TRIM(?))')
+          .bind(targetFallback, String(existingLvl.level_name || '').trim()),
+        db.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('practice_levels_seeded', '1')")
+      ]);
+
+      const allLvlsRes = await db.prepare('SELECT level_id, level_name, sort_order, created_at FROM practice_levels ORDER BY sort_order ASC, rowid ASC').all();
+      const allLvls = allLvlsRes && Array.isArray(allLvlsRes.results) ? allLvlsRes.results : [];
+      return await mutate({
+        deleted: true,
+        level_id: levelId,
+        deletedLevelName: String(existingLvl.level_name || ''),
+        fallbackLevelName: targetFallback,
+        practiceLevels: allLvls
+      });
+    }
+
+    if (action === 'moveExercisesPracticeLevel') {
+      const idsRaw = Array.isArray(payload.exercise_ids) ? payload.exercise_ids : [];
+      const exIds = Array.from(new Set(idsRaw.map(function (id) { return String(id || '').trim(); }).filter(Boolean)));
+      if (exIds.length === 0) {
+        return respond(jsonResponse({ ok: false, error: 'Vui lòng chọn ít nhất một bài tập để chuyển.' }, 400));
+      }
+      const targetLevel = String(payload.level_name || '').trim().slice(0, 80);
+      const stmts = exIds.map(function (exId) {
+        return db.prepare('UPDATE practice_exercises SET level_name = ? WHERE TRIM(exercise_id) = ?').bind(targetLevel, exId);
+      });
+      await runBatchedStatements(db, stmts, 25);
+      return await mutate({
+        movedCount: exIds.length,
+        exercise_ids: exIds,
+        level_name: targetLevel
       });
     }
 

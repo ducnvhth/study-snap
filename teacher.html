@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://script.google.com" crossorigin>
   <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:ital,wght@0,400;0,600;0,700;0,800;0,900;1,700&family=Baloo+2:wght@700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles/main.css?v=20261203a">
+  <link rel="stylesheet" href="styles/main.css?v=20261203d">
   <script src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
@@ -108,6 +108,10 @@
           <div class="practice-group-filter-item">
             <label class="practice-group-bar-label" for="teacher-practice-level-filter">Trình độ:</label>
             <select id="teacher-practice-level-filter" class="form-control practice-group-select" style="min-width: min(170px, 100%); max-width: min(240px, 100%); width: auto; font-weight: 700;" aria-label="Lọc bài tập cuối buổi theo trình độ"></select>
+            <button type="button" class="btn btn-outline btn-sm practice-manage-levels-btn" id="btn-manage-practice-levels" title="Thêm, sửa, xóa trình độ và chuyển đề vào trình độ phù hợp">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7"></path><path d="M4 10V3"></path><path d="M12 21v-9"></path><path d="M12 8V3"></path><path d="M20 21v-5"></path><path d="M20 12V3"></path><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+              <span>Quản lý trình độ</span>
+            </button>
           </div>
           <div class="practice-group-filter-meta">
             <span class="practice-filter-summary-badge tabular-nums" id="teacher-practice-filter-summary">0 bài</span>
@@ -181,9 +185,13 @@
             <!-- Form Header Card (Giống tiêu đề đầu đề Google Form) -->
             <div class="surface-panel" style="margin-bottom: 20px;">
               <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; flex-wrap: wrap;">
-                <div style="flex: 1 1 260px; min-width: min(260px, 100%);">
+                <div style="flex: 1 1 260px; min-width: min(240px, 100%);">
                   <label class="form-label" for="ex-meta-title" style="font-size: 0.8125rem; font-weight: 700; color: var(--color-muted-foreground); text-transform: uppercase; letter-spacing: 0.05em;">Tiêu đề bài tập</label>
                   <input type="text" id="ex-meta-title" class="form-control" style="font-size: 1.125rem; font-weight: 800; color: var(--ink);" placeholder="Ví dụ: Bài luyện tập cuối buổi — HSK 1: Bài 1" required>
+                </div>
+                <div style="flex: 0 1 190px; min-width: min(160px, 100%);">
+                  <label class="form-label" for="ex-meta-level" style="font-size: 0.8125rem; font-weight: 700; color: var(--color-muted-foreground); text-transform: uppercase; letter-spacing: 0.05em;">Trình độ</label>
+                  <select id="ex-meta-level" class="form-control" style="font-weight: 600;" aria-label="Chọn trình độ của đề luyện tập"></select>
                 </div>
                 <div style="flex: 0 1 160px; min-width: min(140px, 100%);">
                   <label class="form-label" for="ex-meta-tag" style="font-size: 0.8125rem; font-weight: 700; color: var(--color-muted-foreground); text-transform: uppercase; letter-spacing: 0.05em;">Thuộc bài</label>
@@ -192,9 +200,9 @@
                 </div>
                 <div style="align-self: flex-end; padding-bottom: 2px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                   <span class="status-badge status-graded tabular-nums" id="teacher-practice-maxscore-badge" style="font-size: 0.9375rem; font-weight: 700; padding: 8px 14px;">Tổng 35 điểm</span>
-                  <button type="button" class="btn btn-outline btn-sm" id="btn-save-practice-meta-inline" title="Lưu thay đổi tiêu đề và thuộc bài">
+                  <button type="button" class="btn btn-outline btn-sm" id="btn-save-practice-meta-inline" title="Lưu thay đổi tiêu đề, trình độ và thuộc bài">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                    <span>Lưu tên</span>
+                    <span>Lưu thông tin</span>
                   </button>
                 </div>
               </div>
@@ -1388,6 +1396,11 @@
         </div>
 
         <div class="form-group">
+          <label class="form-label" for="new-ex-level">Thuộc trình độ:</label>
+          <select id="new-ex-level" class="form-control" style="font-weight: 600;"></select>
+        </div>
+
+        <div class="form-group">
           <label class="form-label" for="new-ex-tag">Thuộc bài số:</label>
           <input type="text" id="new-ex-tag" list="practice-lesson-tag-datalist" class="form-control" placeholder="Ví dụ: Bài 2" required>
         </div>
@@ -2194,17 +2207,80 @@
     </div>
   </div>
 
+  <!-- MODAL: QUẢN LÝ TRÌNH ĐỘ & CHUYỂN ĐỀ VÀO TRÌNH ĐỘ -->
+  <div class="modal-backdrop" id="modal-manage-practice-levels" role="dialog" aria-modal="true" aria-labelledby="manage-levels-modal-title">
+    <div class="modal-dialog" style="max-width: 780px;">
+      <div class="panel-header" style="margin-bottom: 14px;">
+        <div class="panel-title-row">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7"></path><path d="M4 10V3"></path><path d="M12 21v-9"></path><path d="M12 8V3"></path><path d="M20 21v-5"></path><path d="M20 12V3"></path><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+          <h2 id="manage-levels-modal-title">Quản lý Trình độ &amp; Chuyển đề Luyện tập</h2>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" id="btn-close-levels-modal" aria-label="Đóng">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+
+      <div class="level-manager-body">
+        <!-- Thêm trình độ mới -->
+        <form id="form-add-practice-level" class="level-add-bar">
+          <div class="level-add-input-wrap">
+            <label class="sr-only" for="input-new-practice-level">Tên trình độ mới</label>
+            <input type="text" id="input-new-practice-level" class="form-control" maxlength="80" placeholder="Nhập tên trình độ mới (ví dụ: HSK 3, Boya 2, Giao tiếp...)" required>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm" id="btn-submit-add-practice-level" style="white-space: nowrap; font-weight: 700;">+ Thêm trình độ</button>
+        </form>
+
+        <!-- Danh sách trình độ hiện có (Sửa / Sắp xếp / Xóa) -->
+        <div class="level-section-block">
+          <div class="level-section-head">
+            <h3>Danh sách trình độ (<span id="practice-levels-total-count">0</span>)</h3>
+            <span class="level-section-hint">Đổi tên sẽ tự cập nhật tất cả đề đang thuộc trình độ đó.</span>
+          </div>
+          <div id="practice-levels-list-container" class="level-rows-list"></div>
+        </div>
+
+        <!-- Chuyển nhanh đề vào trình độ phù hợp -->
+        <div class="level-section-block">
+          <div class="level-section-head">
+            <h3>Chuyển nhanh bài tập vào trình độ phù hợp</h3>
+            <span class="level-section-hint">Chọn trình độ ngay trên từng đề hoặc tích nhiều đề để chuyển hàng loạt.</span>
+          </div>
+
+          <div class="level-move-controls">
+            <input type="search" id="level-assign-search" class="form-control" placeholder="Tìm tên đề hoặc nhãn bài..." aria-label="Tìm đề cần chuyển trình độ">
+            <select id="level-assign-filter" class="form-control" aria-label="Lọc đề theo trình độ hiện tại">
+              <option value="all">Tất cả trình độ</option>
+            </select>
+          </div>
+
+          <div class="level-batch-bar">
+            <label class="level-select-all-label">
+              <input type="checkbox" id="checkbox-level-select-all">
+              <span>Chọn tất cả đang hiện (<span id="level-selected-count">0</span> đã chọn)</span>
+            </label>
+            <div class="level-batch-actions">
+              <select id="batch-move-level-target" class="form-control" aria-label="Chọn trình độ đích để chuyển hàng loạt"></select>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-batch-move-level" disabled>Chuyển đã chọn</button>
+            </div>
+          </div>
+
+          <div id="practice-levels-exercises-list" class="level-exercises-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast-banner" id="toast-banner" role="status" aria-live="polite">
     <span id="toast-message">Đã lưu thay đổi!</span>
   </div>
 
   <script src="js/vocab_data.js?v=20261114h"></script>
   <script src="js/vocab_suite.js?v=20261116f"></script>
-  <script src="js/data.js?v=20261201c"></script>
+  <script src="js/data.js?v=20261203a"></script>
   <script src="js/auth.js?v=20261128e"></script>
   <script src="js/audio.js?v=20261201a"></script>
   <script src="js/google_form_import.js?v=20261116w"></script>
   <script src="js/pptx_import.js?v=20261202a"></script>
-  <script src="js/teacher.js?v=20261203a"></script>
+  <script src="js/teacher.js?v=20261203b"></script>
 </body>
 </html>
