@@ -1685,7 +1685,7 @@ select.form-control {
   box-shadow: 0 4px 12px rgba(255, 107, 157, 0.18);
 }
 
-/* Thanh chọn bài tập cố định vị trí phía trên tiêu đề (Cổng Học Sinh) */
+/* Thanh chọn bài tập dạng dropdown cố định phía trên tiêu đề (Cổng Học Sinh) */
 .student-practice-selector-bar {
   display: flex;
   align-items: center;
@@ -1698,13 +1698,31 @@ select.form-control {
   border-radius: var(--radius-lg);
 }
 
-.student-practice-selector-pills {
-  flex: 1 1 260px;
+.student-practice-select {
+  flex: 1 1 320px;
+  min-width: 0;
+  font-weight: 700;
+  color: var(--ink);
+  text-overflow: ellipsis;
+}
+
+.student-practice-selector-bar .practice-filter-summary-badge {
+  margin-left: auto;
 }
 
 .panel-header.student-practice-title-header {
   justify-content: flex-start;
   margin-bottom: 16px;
+}
+
+@media (max-width: 640px) {
+  .student-practice-select {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .student-practice-selector-bar .practice-filter-summary-badge {
+    margin-left: 0;
+  }
 }
 
 .matrix-scroll-wrapper {
@@ -2376,39 +2394,6 @@ html.is-auth-redirecting .login-shell {
   justify-content: center;
   gap: 24px;
   align-items: start;
-}
-
-.role-switch-group {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin-bottom: 18px;
-}
-
-.role-switch-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
-  border: 2px solid var(--color-border-soft);
-  background-color: var(--color-background);
-  color: var(--color-foreground);
-  font-family: var(--font-body);
-  font-size: 0.9375rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 180ms var(--ease-out), border-color 180ms var(--ease-out);
-}
-
-.role-switch-btn.is-active {
-  background-color: #FFD6E5;
-  background-image: var(--grad-pink-blush);
-  color: var(--ink);
-  border-color: var(--pink);
-  box-shadow: 0 4px 14px rgba(255, 107, 157, 0.18);
 }
 
 .password-input-wrap {

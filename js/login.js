@@ -1,10 +1,9 @@
 /**
- * StudySnap — Logic Trang Đăng Nhập Phân Quyền (`index.html`)
+ * StudySnap — Logic Trang Đăng Nhập Chung (`index.html`)
  */
 
 (function () {
   let state = window.StudySnapStore.loadState();
-  let selectedRole = 'student';
 
   function showToast(msg) {
     const toast = document.getElementById('toast-banner');
@@ -46,29 +45,6 @@
     }
   }
 
-  function setRoleTab(role) {
-    selectedRole = role;
-    document.querySelectorAll('[data-role-tab]').forEach(function (btn) {
-      btn.classList.toggle('is-active', btn.getAttribute('data-role-tab') === role);
-    });
-    const badge = document.getElementById('selected-role-badge');
-    const userLabel = document.getElementById('login-username-label');
-    const userInput = document.getElementById('login-username');
-    const submitText = document.getElementById('login-submit-text');
-
-    if (role === 'teacher') {
-      if (badge) badge.textContent = 'Vai trò: Giáo viên';
-      if (userLabel) userLabel.textContent = 'Tên đăng nhập Giáo viên';
-      if (userInput) userInput.placeholder = 'Nhập tên đăng nhập giáo viên';
-      if (submitText) submitText.textContent = 'Đăng nhập vào Cổng Giáo viên';
-    } else {
-      if (badge) badge.textContent = 'Vai trò: Học sinh';
-      if (userLabel) userLabel.textContent = 'Tên đăng nhập hoặc Mã Học sinh';
-      if (userInput) userInput.placeholder = 'Nhập tên đăng nhập được cấp';
-      if (submitText) submitText.textContent = 'Đăng nhập vào Cổng Học sinh';
-    }
-  }
-
   function setSyncBadgeState(isLoading) {
     const syncBadge = document.getElementById('login-sync-badge');
     if (!syncBadge) return;
@@ -88,9 +64,6 @@
     ids.forEach(function (id) {
       const el = document.getElementById(id);
       if (el) el.disabled = !enabled;
-    });
-    document.querySelectorAll('[data-role-tab]').forEach(function (btn) {
-      btn.disabled = !enabled;
     });
   }
 
@@ -163,12 +136,6 @@
           setSyncBadgeState(false);
         });
     }
-
-    document.querySelectorAll('[data-role-tab]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        setRoleTab(btn.getAttribute('data-role-tab'));
-      });
-    });
 
     const togglePwdBtn = document.getElementById('btn-toggle-password');
     const pwdInput = document.getElementById('login-password');
@@ -305,7 +272,6 @@
               submitBtn.disabled = false;
             }
             setFormInteractive(true);
-            setRoleTab(selectedRole);
           }
         }
 

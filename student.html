@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://script.google.com" crossorigin>
   <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:ital,wght@0,400;0,600;0,700;0,800;0,900;1,700&family=Baloo+2:wght@700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles/main.css?v=20261203a">
+  <link rel="stylesheet" href="styles/main.css?v=20261203b">
   <script src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
 </head>
 <body>
@@ -122,12 +122,11 @@
         </section>
 
         <div class="surface-panel">
-          <!-- Thanh chọn bài tập cố định vị trí phía trên tiêu đề (tránh bị nhảy khi đổi bài ngắn/dài) -->
+          <!-- Thanh chọn bài tập dạng dropdown cố định (gọn gàng khi có nhiều bài và không bị nhảy vị trí) -->
           <div class="student-practice-selector-bar" id="student-practice-selector-bar">
-            <span class="practice-group-bar-label">Chọn bài tập:</span>
-            <div class="filter-pill-group student-practice-selector-pills" id="student-practice-exercise-selector" role="tablist" aria-label="Chọn bài tập cần làm">
-              <!-- Populated by js/student.js -->
-            </div>
+            <label class="practice-group-bar-label" for="student-practice-exercise-selector">Chọn bài tập:</label>
+            <select id="student-practice-exercise-selector" class="form-control practice-group-select student-practice-select" aria-label="Chọn bài tập cần làm"></select>
+            <span class="practice-filter-summary-badge tabular-nums" id="student-practice-count-badge">0/0 bài đã làm</span>
           </div>
 
           <div class="panel-header student-practice-title-header">
@@ -746,6 +745,6 @@
   <script src="js/data.js?v=20261201c"></script>
   <script src="js/auth.js?v=20261128e"></script>
   <script src="js/audio.js?v=20261201a"></script>
-  <script src="js/student.js?v=20261203a"></script>
+  <script src="js/student.js?v=20261203b"></script>
 </body>
 </html>
