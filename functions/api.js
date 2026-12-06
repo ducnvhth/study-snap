@@ -1395,7 +1395,10 @@ function inferServerPracticeLevelInfo(exRow, practiceAssignments) {
   if (explicit) {
     const hskM = explicit.match(/hsk\s*([1-6])/i);
     const boyaM = explicit.match(/boya\s*([12])/i);
-    const ord = hskM ? Number(hskM[1]) * 10 : (boyaM ? 40 + Number(boyaM[1]) : 80);
+    const msutongM = explicit.match(/msutong[^0-9]*?(?:quy[ểe]n|q|t[ậa]p)?\s*([1-6])/i);
+    const ord = hskM
+      ? Number(hskM[1]) * 10
+      : (boyaM ? 40 + Number(boyaM[1]) : (msutongM ? 50 + Number(msutongM[1]) : 80));
     return { name: explicit, order: ord };
   }
   const text = (String((exRow && exRow.title) || '') + ' ' + String((exRow && exRow.lesson_tag) || '')).trim();
@@ -1403,6 +1406,11 @@ function inferServerPracticeLevelInfo(exRow, practiceAssignments) {
     const volM = text.match(/boya\s*([12])|t[ậa]p\s*([12])/i);
     const vol = (volM && (volM[1] || volM[2])) || '1';
     return { name: 'Boya ' + vol, order: 40 + Number(vol) };
+  }
+  if (/msutong/i.test(text)) {
+    const volM = text.match(/msutong[^0-9]*?(?:quy[ểe]n|q|t[ậa]p)?\s*([1-6])|quy[ểe]n\s*([1-6])/i);
+    const vol = (volM && (volM[1] || volM[2])) || '2';
+    return { name: 'MSUTONG Quyển ' + vol, order: 50 + Number(vol) };
   }
   const hskM = text.match(/hsk\s*([1-6])/i);
   if (hskM) {
@@ -2904,7 +2912,7 @@ function gradePracticeSubmissionServer(exRow, answersObj, existingManualGrades) 
         }
       });
       if (items.length > 0 && secMax !== items.length) {
-        secScore = Math.round((correctCount / items.length) * secMax * 10) / 10;
+        secScore = Math.round((correctCount / items.length) * secMax * 100) / 100;
       } else {
         secScore = correctCount;
       }
@@ -2981,9 +2989,9 @@ function gradePracticeSubmissionServer(exRow, answersObj, existingManualGrades) 
       computedMaxScore += Number(sec.max_score || itemSum);
     }
 
-    secScore = Math.round(secScore * 10) / 10;
+    secScore = Math.round(secScore * 100) / 100;
     sectionScores[sec.section_id] = secScore;
-    totalEarnedScore = Math.round((totalEarnedScore + secScore) * 10) / 10;
+    totalEarnedScore = Math.round((totalEarnedScore + secScore) * 100) / 100;
   });
 
   const maxScore = Number(exRow.total_score) || computedMaxScore || 35;
@@ -4661,7 +4669,7 @@ export async function handleApiRequest(request, env, ctx) {
         });
         if (droppedAny) {
           sectionScoresObj = cleanedScores;
-          nextScore = Math.round(sumValid * 10) / 10;
+          nextScore = Math.round(sumValid * 100) / 100;
         }
       }
 
@@ -4833,10 +4841,10 @@ export async function handleApiRequest(request, env, ctx) {
             const secVal = sectionUnchanged
               ? Number(oldScores[sec.section_id] || 0)
               : Number(autoRegraded.sectionScores[sec.section_id] || 0);
-            nextScores[sec.section_id] = Math.round(secVal * 10) / 10;
+            nextScores[sec.section_id] = Math.round(secVal * 100) / 100;
             newTotal += nextScores[sec.section_id];
           });
-          newTotal = Math.round(newTotal * 10) / 10;
+          newTotal = Math.round(newTotal * 100) / 100;
           const nextRating = calculateRatingServer(newTotal, nextThresholdsObj, totalScore);
           const nextScoresJson = JSON.stringify(nextScores);
 

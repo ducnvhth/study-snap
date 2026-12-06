@@ -3376,7 +3376,7 @@
     const n = String(name || '').trim();
     if (!n) return 'Chưa xếp trình độ';
     if (/^(trình độ|giáo trình|khác|đề khác|chưa)/i.test(n)) return n;
-    if (/^boya/i.test(n)) return 'Giáo trình ' + n;
+    if (/^(boya|msutong)/i.test(n)) return 'Giáo trình ' + n;
     return 'Trình độ ' + n;
   }
 
@@ -3415,6 +3415,17 @@
         label: 'Giáo trình Boya ' + vol,
         shortLabel: 'Boya ' + vol,
         order: 40 + Number(vol)
+      };
+    }
+
+    if (/msutong/i.test(text)) {
+      const volMatch = text.match(/msutong[^0-9]*?(?:quy[ểe]n|q|t[ậa]p)?\s*([1-6])|quy[ểe]n\s*([1-6])/i);
+      const vol = (volMatch && (volMatch[1] || volMatch[2])) || '2';
+      return {
+        key: 'level:MSUTONG Quyển ' + vol,
+        label: 'Giáo trình MSUTONG Quyển ' + vol,
+        shortLabel: 'MSUTONG Quyển ' + vol,
+        order: 50 + Number(vol)
       };
     }
 
@@ -3464,6 +3475,8 @@
     if (hskM) return Number(hskM[1]) * 10;
     const boyaM = clean.match(/boya\s*([12])/i);
     if (boyaM) return 40 + Number(boyaM[1]);
+    const msutongM = clean.match(/msutong[^0-9]*?(?:quy[ểe]n|q|t[ậa]p)?\s*([1-6])/i);
+    if (msutongM) return 50 + Number(msutongM[1]);
     return 80;
   }
 
@@ -4282,10 +4295,15 @@
         });
         sec.data = { items: items };
       } else if (sec.type === 'translation') {
+        const prevItemsById = {};
+        ((sec.data && sec.data.items) || []).forEach(function (it) {
+          if (it && it.id) prevItemsById[it.id] = it;
+        });
         const items = [];
         const qCards = card.querySelectorAll('[data-tr-qcard]');
         qCards.forEach(function (qCard, qIdx) {
           const itemId = qCard.getAttribute('data-tr-qcard') || 'TR_' + (qIdx + 1);
+          const prevItem = prevItemsById[itemId] || {};
           const dir = (qCard.querySelector('[data-tr-dir]') || {}).value || 'vi->zh';
           const mode = (qCard.querySelector('[data-tr-mode]') || {}).value || 'exact';
           const prompt = (qCard.querySelector('[data-tr-prompt]') || {}).value || '';
@@ -4299,15 +4317,20 @@
               return s.trim();
             })
             .filter(Boolean);
-          items.push({
+          const nextItem = {
             id: itemId,
             direction: dir,
             mode: mode,
             prompt: prompt.trim(),
-            accepted: accepted.length > 0 ? accepted : [accRaw.trim()],
+            accepted: accepted.length > 0 ? accepted : (accRaw.trim() ? [accRaw.trim()] : []),
             grading_note: note.trim(),
             explanation: exp.trim()
-          });
+          };
+          if (Number(prevItem.points) > 0) nextItem.points = Number(prevItem.points);
+          if (Array.isArray(prevItem.required_keywords) && prevItem.required_keywords.length > 0) {
+            nextItem.required_keywords = prevItem.required_keywords.slice();
+          }
+          items.push(nextItem);
         });
         sec.data = { items: items };
       } else if (sec.type === 'listening_mc') {
@@ -7582,7 +7605,7 @@
   }
 
   function formatTeacherPracticePts(pts) {
-    const n = Math.round(Number(pts || 0) * 10) / 10;
+    const n = Math.round(Number(pts || 0) * 100) / 100;
     return Number.isInteger(n) ? String(n) : String(n);
   }
 
@@ -7739,7 +7762,7 @@
               '<div class="form-row-2">' +
                 '<div class="form-group" style="margin-bottom:0;">' +
                   '<label class="form-label" style="font-size:0.8125rem;" for="manual-score-' + escapeHtml(item.id) + '">Điểm câu này (0 đến ' + ptsLabel + '):</label>' +
-                  '<input type="number" id="manual-score-' + escapeHtml(item.id) + '" class="form-control tabular-nums" min="0" max="' + itemPts + '" step="0.5" value="' + currentScore + '" data-manual-item-score="' + escapeHtml(item.id) + '" required>' +
+                  '<input type="number" id="manual-score-' + escapeHtml(item.id) + '" class="form-control tabular-nums" min="0" max="' + itemPts + '" step="0.25" value="' + currentScore + '" data-manual-item-score="' + escapeHtml(item.id) + '" required>' +
                 '</div>' +
                 '<div class="form-group" style="margin-bottom:0;">' +
                   '<label class="form-label" style="font-size:0.8125rem;" for="manual-comment-' + escapeHtml(item.id) + '">Nhận xét cho học sinh:</label>' +
@@ -7808,7 +7831,7 @@
               '<div class="form-row-2">' +
                 '<div class="form-group" style="margin-bottom:0;">' +
                   '<label class="form-label" style="font-size:0.8125rem;" for="manual-score-' + escapeHtml(item.id) + '">Điểm câu này (0 đến ' + ptsLabel + '):</label>' +
-                  '<input type="number" id="manual-score-' + escapeHtml(item.id) + '" class="form-control tabular-nums" min="0" max="' + itemPts + '" step="0.5" value="' + currentScore + '" data-manual-item-score="' + escapeHtml(item.id) + '" required>' +
+                  '<input type="number" id="manual-score-' + escapeHtml(item.id) + '" class="form-control tabular-nums" min="0" max="' + itemPts + '" step="0.25" value="' + currentScore + '" data-manual-item-score="' + escapeHtml(item.id) + '" required>' +
                 '</div>' +
                 '<div class="form-group" style="margin-bottom:0;">' +
                   '<label class="form-label" style="font-size:0.8125rem;" for="manual-comment-' + escapeHtml(item.id) + '">Nhận xét cho học sinh:</label>' +
@@ -7843,7 +7866,7 @@
       ? '<span class="status-badge status-submitted tabular-nums">' + currentSecScore + '/' + secMax + ' đ</span>'
       : '<div style="display:flex;align-items:center;gap:6px;">' +
           '<label for="sec-score-edit-' + escapeHtml(sec.section_id) + '" style="font-size:0.8125rem;font-weight:700;color:var(--color-muted-foreground);">Điểm phần:</label>' +
-          '<input type="number" id="sec-score-edit-' + escapeHtml(sec.section_id) + '" class="form-control tabular-nums" style="width:76px;padding:4px 8px;font-weight:700;" min="0" max="' + (secMax || 100) + '" step="0.5" value="' + currentSecScore + '" data-section-score-edit="' + escapeHtml(sec.section_id) + '">' +
+          '<input type="number" id="sec-score-edit-' + escapeHtml(sec.section_id) + '" class="form-control tabular-nums" style="width:76px;padding:4px 8px;font-weight:700;" min="0" max="' + (secMax || 100) + '" step="0.25" value="' + currentSecScore + '" data-section-score-edit="' + escapeHtml(sec.section_id) + '">' +
           '<span class="tabular-nums" style="font-size:0.875rem;font-weight:700;color:var(--color-muted-foreground);">/ ' + secMax + ' đ</span>' +
         '</div>';
 
@@ -8968,7 +8991,7 @@
           const secId = inp.getAttribute('data-section-score-edit');
           if (!secId) return;
           const parsed = parseFloat(inp.value);
-          const safeVal = Number.isFinite(parsed) ? Math.max(0, Math.round(parsed * 10) / 10) : 0;
+          const safeVal = Number.isFinite(parsed) ? Math.max(0, Math.round(parsed * 100) / 100) : 0;
           nextSectionScores[secId] = safeVal;
         });
 
@@ -8992,7 +9015,7 @@
                 if (ok) secSum += pts;
               }
             });
-            nextSectionScores[sec.section_id] = Math.round(secSum * 10) / 10;
+            nextSectionScores[sec.section_id] = Math.round(secSum * 100) / 100;
           }
         });
         sub.section_scores = nextSectionScores;
@@ -9002,7 +9025,7 @@
         Object.keys(nextSectionScores).forEach(function (k) {
           newTotal += Number(nextSectionScores[k] || 0);
         });
-        newTotal = Math.round(newTotal * 10) / 10;
+        newTotal = Math.round(newTotal * 100) / 100;
 
         const maxForRating = Number((ex && ex.total_score) || sub.max_score || 35) || 35;
         sub.max_score = maxForRating;

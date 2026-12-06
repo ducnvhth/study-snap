@@ -2652,10 +2652,17 @@
       } else {
         const hskM = explicitLvl.match(/hsk\s*([1-6])/i);
         const boyaM = explicitLvl.match(/boya\s*([12])/i);
-        levelOrder = hskM ? Number(hskM[1]) * 10 : (boyaM ? 40 + Number(boyaM[1]) : 80);
+        const msutongM = explicitLvl.match(/msutong[^0-9]*?(?:quy[ểe]n|q|t[ậa]p)?\s*([1-6])/i);
+        levelOrder = hskM
+          ? Number(hskM[1]) * 10
+          : (boyaM ? 40 + Number(boyaM[1]) : (msutongM ? 50 + Number(msutongM[1]) : 80));
       }
     } else if (/boya|博雅/i.test(text)) {
       levelOrder = 40;
+    } else if (/msutong/i.test(text)) {
+      const mVol = text.match(/msutong[^0-9]*?(?:quy[ểe]n|q|t[ậa]p)?\s*([1-6])|quy[ểe]n\s*([1-6])/i);
+      const vol = (mVol && (mVol[1] || mVol[2])) || '2';
+      levelOrder = 50 + Number(vol);
     } else {
       const hskMatch = text.match(/hsk\s*([1-6])/i);
       if (hskMatch) levelOrder = Number(hskMatch[1]) * 10;
@@ -3214,12 +3221,16 @@
     if (multiLevel) {
       if (w.explicitGroupLabel) {
         const prefixFree = /^(trình độ|giáo trình)/i.test(w.explicitGroupLabel);
+        const isCourseBook = /^(boya|msutong)/i.test(w.explicitGroupLabel);
         return {
           key: 'lvl:' + w.explicitGroupLabel.toLowerCase(),
-          label: prefixFree ? w.explicitGroupLabel : 'Trình độ ' + w.explicitGroupLabel
+          label: prefixFree ? w.explicitGroupLabel : ((isCourseBook ? 'Giáo trình ' : 'Trình độ ') + w.explicitGroupLabel)
         };
       }
-      if (w.levelOrder === 40) return { key: 'lvl:boya', label: 'Giáo trình Boya' };
+      if (w.levelOrder >= 40 && w.levelOrder < 50) return { key: 'lvl:boya', label: 'Giáo trình Boya' };
+      if (w.levelOrder >= 50 && w.levelOrder < 60) {
+        return { key: 'lvl:msutong' + (w.levelOrder - 50), label: 'Giáo trình MSUTONG Quyển ' + (w.levelOrder - 50) };
+      }
       const lvlNum = Math.round(w.levelOrder / 10);
       return { key: 'lvl:hsk' + lvlNum, label: 'Trình độ HSK ' + lvlNum };
     }
@@ -3452,7 +3463,7 @@
   }
 
   function formatPracticePtsLabel(pts) {
-    const n = Math.round(Number(pts || 0) * 10) / 10;
+    const n = Math.round(Number(pts || 0) * 100) / 100;
     return Number.isInteger(n) ? String(n) : String(n);
   }
 
@@ -5118,7 +5129,7 @@
             });
             const secMax = Number(sec.max_score || items.length);
             if (items.length > 0 && secMax !== items.length) {
-              secScore = Math.round((correctCount / items.length) * secMax * 10) / 10;
+              secScore = Math.round((correctCount / items.length) * secMax * 100) / 100;
             } else {
               secScore = correctCount;
             }
@@ -5182,9 +5193,9 @@
             });
           }
 
-          secScore = Math.round(secScore * 10) / 10;
+          secScore = Math.round(secScore * 100) / 100;
           sectionScores[sec.section_id] = secScore;
-          totalEarnedScore = Math.round((totalEarnedScore + secScore) * 10) / 10;
+          totalEarnedScore = Math.round((totalEarnedScore + secScore) * 100) / 100;
         });
 
         const ratingObj = window.StudySnapStore.calculateRating(
