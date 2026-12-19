@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://script.google.com" crossorigin>
   <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:ital,wght@0,400;0,600;0,700;0,800;0,900;1,700&family=Baloo+2:wght@700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles/main.css?v=20261203d">
+  <link rel="stylesheet" href="styles/main.css?v=20261219a">
   <script src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
@@ -80,6 +80,13 @@
 
       <div class="utility-group">
         <span class="user-profile-pill" id="teacher-profile-pill">Giáo viên</span>
+        <button type="button" class="btn btn-outline btn-sm btn-preview-student" id="btn-teacher-preview-student" title="Mở giao diện Học sinh ở chế độ xem trước (không ảnh hưởng dữ liệu học sinh)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+          <span>Xem như Học sinh</span>
+        </button>
         <button type="button" class="btn btn-outline btn-sm recycle-bin-trigger" id="btn-open-recycle-bin" title="Xem và khôi phục đề bài, file ghi âm, bài nộp và tài khoản đã xóa hoặc thay thế">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="21 8 21 21 3 21 3 8"></polyline>
@@ -162,8 +169,15 @@
             </button>
           </div>
 
-          <!-- Phải: Nút Giao Bài Cho Lớp, Lưu Toàn Bộ & Nút Xóa Đề -->
+          <!-- Phải: Nút Xem như Học sinh, Giao Bài Cho Lớp, Lưu Toàn Bộ & Nút Xóa Đề -->
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <button type="button" class="btn btn-outline btn-sm btn-preview-student" id="btn-preview-practice-as-student" title="Xem trước bài luyện tập này trên giao diện Học sinh và thử làm bài">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+              <span>Xem như Học sinh</span>
+            </button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-assign-practice-to-class" style="font-weight: 700;">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
               <span>Giao bài cho lớp</span>
@@ -493,8 +507,15 @@
               <option value="all">Tất cả các buổi</option>
             </select>
           </div>
-          <div style="font-size:0.8125rem;color:var(--color-muted-foreground);">
-            Lọc theo lớp học và buổi học đang chọn
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span style="font-size:0.8125rem;color:var(--color-muted-foreground);">Lọc theo lớp học và buổi học đang chọn</span>
+            <button type="button" class="btn btn-outline btn-sm btn-preview-student" id="btn-preview-bvn-as-student" title="Xem giao diện BVN của lớp đang chọn theo góc nhìn Học sinh">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+              <span>Xem BVN như Học sinh</span>
+            </button>
           </div>
         </div>
 
@@ -808,6 +829,13 @@
 
             <!-- Công cụ quản trị dành riêng cho Giáo viên -->
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-outline btn-sm btn-preview-student" id="btn-preview-vocab-as-student" title="Xem trước giao diện Ôn từ vựng theo góc nhìn Học sinh">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+                <span>Xem như Học sinh</span>
+              </button>
               <button type="button" class="btn btn-outline btn-sm" id="btn-open-assign-vocab-modal" style="font-weight: 700;">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
                 <span>Giao bài ôn từ cho lớp</span>
@@ -2277,10 +2305,10 @@
   <script src="js/vocab_data.js?v=20261114h"></script>
   <script src="js/vocab_suite.js?v=20261116f"></script>
   <script src="js/data.js?v=20261203a"></script>
-  <script src="js/auth.js?v=20261128e"></script>
+  <script src="js/auth.js?v=20261219a"></script>
   <script src="js/audio.js?v=20261201a"></script>
   <script src="js/google_form_import.js?v=20261116w"></script>
   <script src="js/pptx_import.js?v=20261202a"></script>
-  <script src="js/teacher.js?v=20261203b"></script>
+  <script src="js/teacher.js?v=20261219a"></script>
 </body>
 </html>

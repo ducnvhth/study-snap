@@ -15,11 +15,36 @@
   <link rel="preconnect" href="https://script.google.com" crossorigin>
   <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:ital,wght@0,400;0,600;0,700;0,800;0,900;1,700&family=Baloo+2:wght@700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles/main.css?v=20261203d">
+  <link rel="stylesheet" href="styles/main.css?v=20261219a">
   <script src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
 </head>
 <body>
   <div class="app-shell">
+    <!-- Thanh chế độ Xem như Học sinh (chỉ hiển thị khi Giáo viên mở xem trước) -->
+    <div class="teacher-preview-bar" id="teacher-preview-bar" role="region" aria-label="Thanh điều khiển chế độ xem như học sinh" hidden>
+      <div class="teacher-preview-bar-left">
+        <span class="teacher-preview-badge">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+          <span>Chế độ Xem như Học sinh</span>
+        </span>
+        <span class="teacher-preview-note" id="teacher-preview-note">
+          Kiểm tra giao diện &amp; thử làm bài trực tiếp — kết quả chỉ mô phỏng tại chỗ, không lưu vào dữ liệu thật của lớp.
+        </span>
+      </div>
+      <div class="teacher-preview-bar-controls">
+        <label class="teacher-preview-class-label" for="teacher-preview-class-select">Xem theo lớp:</label>
+        <select id="teacher-preview-class-select" class="form-control teacher-preview-class-select" aria-label="Chọn lớp học để xem giao diện như học sinh lớp đó"></select>
+        <button type="button" class="btn btn-outline btn-sm" id="btn-reset-teacher-preview" title="Xóa toàn bộ bài thử làm tạm trong phiên xem trước">Làm mới thử nghiệm</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-exit-teacher-preview">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+          <span>Quay lại Cổng Giáo viên</span>
+        </button>
+      </div>
+    </div>
+
     <!-- Header Cổng Học Sinh -->
     <header class="top-bar">
       <div class="brand-group">
@@ -743,8 +768,8 @@
   <script src="js/vocab_data.js?v=20261114h"></script>
   <script src="js/vocab_suite.js?v=20261116f"></script>
   <script src="js/data.js?v=20261203a"></script>
-  <script src="js/auth.js?v=20261128e"></script>
+  <script src="js/auth.js?v=20261219a"></script>
   <script src="js/audio.js?v=20261201a"></script>
-  <script src="js/student.js?v=20261203c"></script>
+  <script src="js/student.js?v=20261219a"></script>
 </body>
 </html>

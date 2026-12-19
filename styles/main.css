@@ -7912,7 +7912,124 @@ body.ss-sync-locked .ss-api-status-chip {
 
 @media print {
   .ss-scroll-top-btn,
-  .toast-banner {
+  .toast-banner,
+  .teacher-preview-bar {
     display: none !important;
+  }
+}
+
+/* =========================================================================
+   CHẾ ĐỘ GIÁO VIÊN XEM NHƯ HỌC SINH (TEACHER STUDENT-PREVIEW MODE)
+   ========================================================================= */
+.btn-preview-student {
+  border-color: rgba(124, 92, 214, 0.34);
+  background: linear-gradient(135deg, #f8f5ff 0%, #fff6fa 100%);
+  color: #5a3ea6;
+  font-weight: 700;
+}
+
+.btn-preview-student:hover,
+.btn-preview-student:focus-visible {
+  border-color: rgba(124, 92, 214, 0.62);
+  background: linear-gradient(135deg, #efe8ff 0%, #ffeaf3 100%);
+  color: #462c8d;
+}
+
+.teacher-preview-bar {
+  position: sticky;
+  top: 10px;
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 16px;
+  border-radius: var(--radius-xl);
+  border: 1.5px solid rgba(124, 92, 214, 0.32);
+  background: linear-gradient(135deg, #f5f0ff 0%, #fff4f8 58%, #f0f9ff 100%);
+  box-shadow: 0 8px 24px -12px rgba(90, 62, 166, 0.28);
+}
+
+.teacher-preview-bar[hidden] {
+  display: none !important;
+}
+
+.teacher-preview-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.teacher-preview-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(135deg, #6d4cd1 0%, #9b51b8 100%);
+  color: #ffffff;
+  font-size: 0.8125rem;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px -4px rgba(109, 76, 209, 0.5);
+}
+
+.teacher-preview-note {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #4b3a72;
+  line-height: 1.45;
+}
+
+.teacher-preview-note.is-warning {
+  color: #9a3412;
+  font-weight: 700;
+}
+
+.teacher-preview-bar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.teacher-preview-class-label {
+  font-size: 0.8125rem;
+  font-weight: 800;
+  color: #4b3a72;
+  white-space: nowrap;
+}
+
+.teacher-preview-class-select {
+  min-width: min(220px, 100%);
+  max-width: min(290px, 100%);
+  width: auto;
+  padding: 6px 12px;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #3d2875;
+  background-color: #ffffff;
+  border-color: rgba(124, 92, 214, 0.36);
+}
+
+@media (max-width: 768px) {
+  .teacher-preview-bar {
+    position: relative;
+    top: 0;
+    padding: 12px;
+  }
+
+  .teacher-preview-bar-controls {
+    width: 100%;
+  }
+
+  .teacher-preview-class-select {
+    flex: 1 1 180px;
+    max-width: 100%;
   }
 }

@@ -13,9 +13,101 @@
   const sessionUser = window.StudySnapAuth.enforceRole('student');
   if (!sessionUser) return;
 
+  const IS_TEACHER_PREVIEW = Boolean(sessionUser && sessionUser.isTeacherPreview === true);
+  const PREVIEW_DRAFT_PREFIX = 'studysnap_teacher_preview_draft_';
+  const PREVIEW_DRAFT_TTL_MS = 15 * 60 * 1000;
+
+  function parseTeacherPreviewParams() {
+    const out = { tab: '', ex: '', asg: '', className: '', lesson: '' };
+    if (!IS_TEACHER_PREVIEW) return out;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const rawTab = String(params.get('tab') || '').trim().toLowerCase();
+      if (['practice', 'homework', 'vocabulary', 'exit-ticket'].indexOf(rawTab) !== -1) {
+        out.tab = rawTab;
+      }
+      out.ex = String(params.get('ex') || '').trim();
+      out.asg = String(params.get('asg') || '').trim();
+      out.className = String(params.get('class') || '').trim();
+      out.lesson = String(params.get('lesson') || '').trim();
+    } catch (e) {
+      // ignore
+    }
+    return out;
+  }
+
+  const initialPreviewParams = parseTeacherPreviewParams();
+
+  const previewSandbox = {
+    selectedClass: initialPreviewParams.className || '__all__',
+    pinnedExerciseId: initialPreviewParams.ex || '',
+    pinnedAssignmentId: initialPreviewParams.asg || '',
+    pinnedLessonId: initialPreviewParams.lesson || '',
+    practiceSubmissions: [],
+    homeworkSubmissions: [],
+    vocabCompletions: [],
+    vocabPracticeCount: 0,
+    vocabBySource: {},
+    vocabByAssignment: {},
+    exitTicketLogs: [],
+    masteredIds: [],
+    unsavedDraftExIds: {}
+  };
+
   let state = window.StudySnapStore.loadState();
 
+  function loadTeacherPreviewDraftExercise(exId) {
+    if (!IS_TEACHER_PREVIEW || !exId) return null;
+    try {
+      const raw = localStorage.getItem(PREVIEW_DRAFT_PREFIX + exId);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.exercise || parsed.isUnsaved !== true) return null;
+      const savedAt = Number(parsed.savedAt || 0) || 0;
+      if (savedAt > 0 && Date.now() - savedAt > PREVIEW_DRAFT_TTL_MS) {
+        localStorage.removeItem(PREVIEW_DRAFT_PREFIX + exId);
+        return null;
+      }
+      return parsed.exercise;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function getAvailablePreviewClasses() {
+    const seen = {};
+    const list = [];
+    function pushCls(raw) {
+      const clean = String(raw || '').trim();
+      if (!clean) return;
+      const lower = clean.toLowerCase();
+      if (lower === 'all' || lower === 'unassigned' || lower === '__all__') return;
+      if (seen[lower]) return;
+      seen[lower] = true;
+      list.push(clean);
+    }
+    (state.classes || []).forEach(function (c) { pushCls(c && c.class_name); });
+    (state.students || []).forEach(function (s) { pushCls(s && s.class_name); });
+    (state.assignments || []).forEach(function (a) { pushCls(a && a.class_name); });
+    return list;
+  }
+
   function getActiveStudent() {
+    if (IS_TEACHER_PREVIEW) {
+      const teacherName = sessionUser.previewTeacherName || sessionUser.full_name || 'Giáo viên';
+      const clsLabel =
+        previewSandbox.selectedClass && previewSandbox.selectedClass !== '__all__'
+          ? previewSandbox.selectedClass
+          : 'Tất cả các lớp (Xem trước)';
+      return {
+        student_id: '__PREVIEW_TEACHER__',
+        full_name: teacherName + ' (Xem thử)',
+        class_name: clsLabel,
+        avatar_initials: 'GV',
+        username: sessionUser.username || 'teacher',
+        isTeacherPreview: true
+      };
+    }
     const found = (state.students || []).find(function (s) {
       return (
         s.student_id === sessionUser.student_id ||
@@ -47,6 +139,7 @@
   }
 
   function loadHomeworkNoteDraftObj(assignmentId) {
+    if (IS_TEACHER_PREVIEW) return { text: '', updatedAtStr: '', updatedAt: 0 };
     const key = getHomeworkNoteDraftKey(assignmentId);
     if (!key) return { text: '', updatedAtStr: '', updatedAt: 0 };
     try {
@@ -75,6 +168,7 @@
   }
 
   function saveHomeworkNoteDraft(assignmentId, noteText) {
+    if (IS_TEACHER_PREVIEW) return;
     const key = getHomeworkNoteDraftKey(assignmentId);
     if (!key) return;
     const rawText = String(noteText || '');
@@ -101,6 +195,10 @@
   }
 
   function clearHomeworkNoteDraft(assignmentId) {
+    if (IS_TEACHER_PREVIEW) {
+      updateHomeworkNoteDraftHint('');
+      return;
+    }
     const key = getHomeworkNoteDraftKey(assignmentId);
     if (!key) return;
     try {
@@ -135,11 +233,12 @@
 
   function loadStudentUiPrefs() {
     const defaults = {
-      activeTab: 'practice',
-      selectedExerciseId: '',
+      activeTab: (IS_TEACHER_PREVIEW && initialPreviewParams.tab) ? initialPreviewParams.tab : 'practice',
+      selectedExerciseId: (IS_TEACHER_PREVIEW && initialPreviewParams.ex) ? initialPreviewParams.ex : '',
       selectedHomeworkSession: 'auto',
-      selectedAssignmentId: ''
+      selectedAssignmentId: (IS_TEACHER_PREVIEW && initialPreviewParams.asg) ? initialPreviewParams.asg : ''
     };
+    if (IS_TEACHER_PREVIEW) return defaults;
     try {
       const raw = localStorage.getItem(UI_SESSION_PREFS_KEY);
       if (!raw) return defaults;
@@ -170,6 +269,7 @@
   }
 
   function saveStudentUiPrefs() {
+    if (IS_TEACHER_PREVIEW) return;
     try {
       localStorage.setItem(
         UI_SESSION_PREFS_KEY,
@@ -259,6 +359,7 @@
   };
 
   function loadMasteredIds() {
+    if (IS_TEACHER_PREVIEW) return previewSandbox.masteredIds.slice();
     try {
       const raw = localStorage.getItem(MASTERY_KEY);
       if (raw) {
@@ -272,6 +373,10 @@
   }
 
   function saveMasteredIds() {
+    if (IS_TEACHER_PREVIEW) {
+      previewSandbox.masteredIds = (ui.masteredIds || []).slice();
+      return;
+    }
     try {
       localStorage.setItem(MASTERY_KEY, JSON.stringify(ui.masteredIds));
     } catch (e) {
@@ -404,7 +509,8 @@
   }
 
   function getSubmissionAttempts(assignmentId, studentId) {
-    const list = (state.submissions || []).filter(function (sub) {
+    const sourceList = IS_TEACHER_PREVIEW ? previewSandbox.homeworkSubmissions : (state.submissions || []);
+    const list = sourceList.filter(function (sub) {
       return String(sub.assignment_id) === String(assignmentId) && String(sub.student_id) === String(studentId);
     });
     if (list.length <= 1) return list;
@@ -476,12 +582,16 @@
         renderExitTicketSection();
       }
     }
+    updateTeacherPreviewNote();
   }
 
   // =========================================================================
   // 1. HEADER & PERSONAL PROGRESS SUMMARY BANNER
   // =========================================================================
   function formatStudentClassLabel(student) {
+    if (IS_TEACHER_PREVIEW && (!previewSandbox.selectedClass || previewSandbox.selectedClass === '__all__')) {
+      return 'Chế độ xem trước — Tất cả các lớp';
+    }
     const rawClass = String((student && student.class_name) || 'Lớp Tiếng Trung HSK 2').trim();
     return /^lớp\b/i.test(rawClass) ? rawClass : 'Lớp ' + rawClass;
   }
@@ -539,10 +649,14 @@
     const accountBadge = document.getElementById('student-account-badge');
 
     if (profilePill) {
-      profilePill.textContent = student.full_name + ' (' + student.student_id + ')';
+      profilePill.textContent = IS_TEACHER_PREVIEW
+        ? ('GV: ' + (sessionUser.previewTeacherName || sessionUser.full_name || 'Giáo viên') + ' (Xem trước)')
+        : (student.full_name + ' (' + student.student_id + ')');
     }
     if (headerSub) {
-      headerSub.textContent = (student.class_name || 'Lớp Tiếng Trung HSK 2') + ' • Tài khoản: @' + (student.username || student.student_id.toLowerCase());
+      headerSub.textContent = IS_TEACHER_PREVIEW
+        ? ('Đang xem giao diện Học sinh • ' + (student.class_name || 'Tất cả các lớp'))
+        : ((student.class_name || 'Lớp Tiếng Trung HSK 2') + ' • Tài khoản: @' + (student.username || student.student_id.toLowerCase()));
     }
     if (welcomeHeading) {
       const fullName = String(student.full_name || '').trim();
@@ -552,7 +666,9 @@
       welcomeClass.textContent = formatStudentClassLabel(student);
     }
     if (accountBadge) {
-      accountBadge.textContent = student.student_id + ' • ' + student.full_name;
+      accountBadge.textContent = IS_TEACHER_PREVIEW
+        ? ('Chế độ Xem trước • ' + (sessionUser.previewTeacherName || sessionUser.full_name || 'Giáo viên'))
+        : (student.student_id + ' • ' + student.full_name);
     }
 
     const visibleAssignments = getStudentAssignments(student);
@@ -578,17 +694,9 @@
 
     const visiblePracticeExercises = getVisiblePracticeExercises(student);
     const totalPracticeCount = visiblePracticeExercises.length;
-    const targetStuKey = String((student && student.student_id) || '').trim().toUpperCase();
     let submittedPracticeCount = 0;
     visiblePracticeExercises.forEach(function (ex) {
-      const targetExId = String((ex && ex.exercise_id) || '').trim();
-      const hasSubmitted = (state.practiceSubmissions || []).some(function (sub) {
-        return (
-          String((sub && sub.exercise_id) || '').trim() === targetExId &&
-          String((sub && sub.student_id) || '').trim().toUpperCase() === targetStuKey
-        );
-      });
-      if (hasSubmitted) {
+      if (ex && findStudentPracticeSubmission(ex.exercise_id)) {
         submittedPracticeCount++;
       }
     });
@@ -632,12 +740,19 @@
     const elPracticeScore = document.getElementById('student-stat-practice-score');
     const elPracticeRating = document.getElementById('student-stat-practice-rating');
 
-    const vocabPracticeStats =
-      typeof window !== 'undefined' &&
-      window.StudySnapStore &&
-      typeof window.StudySnapStore.getStudentVocabPracticeStats === 'function'
-        ? window.StudySnapStore.getStudentVocabPracticeStats(state, student.student_id)
-        : { totalCount: 0 };
+    const vocabPracticeStats = IS_TEACHER_PREVIEW
+      ? {
+          totalCount: previewSandbox.vocabPracticeCount,
+          bySource: previewSandbox.vocabBySource,
+          byAssignment: previewSandbox.vocabByAssignment
+        }
+      : (
+          typeof window !== 'undefined' &&
+          window.StudySnapStore &&
+          typeof window.StudySnapStore.getStudentVocabPracticeStats === 'function'
+            ? window.StudySnapStore.getStudentVocabPracticeStats(state, student.student_id)
+            : { totalCount: 0 }
+        );
 
     if (elSubmitted) elSubmitted.textContent = submittedPracticeCount + '/' + totalPracticeCount;
     if (elGraded) elGraded.textContent = String(gradedWithVoiceCount);
@@ -677,6 +792,23 @@
   // 2. TAB 2: BVN & PHẢN HỒI GIÁO VIÊN (NỘP AUDIO/VIDEO & XEM VOICE FEEDBACK)
   // =========================================================================
   function getStudentAssignments(student) {
+    if (IS_TEACHER_PREVIEW) {
+      const pinnedAsgId = String(previewSandbox.pinnedAssignmentId || '').trim();
+      const selCls = String(previewSandbox.selectedClass || '__all__').trim();
+      const selLower = selCls.toLowerCase();
+      return (state.assignments || []).filter(function (asg) {
+        const req = String(asg.require_media || '').trim().toLowerCase();
+        if (req === 'vocab' || req === 'practice') return false;
+        if (pinnedAsgId && String(asg.assignment_id || '').trim() === pinnedAsgId) return true;
+        const clsLower = String(asg.class_name || '').trim().toLowerCase();
+        if (selCls === '__all__') {
+          return Boolean(clsLower && clsLower !== 'unassigned');
+        }
+        if (!clsLower || clsLower === 'unassigned') return false;
+        if (clsLower === 'all') return true;
+        return clsLower === selLower;
+      });
+    }
     const activeList = (state.assignments || []).filter(function (asg) {
       if (String(asg.require_media || '').trim().toLowerCase() === 'vocab') return false;
       if (String(asg.require_media || '').trim().toLowerCase() === 'practice') return false;
@@ -693,6 +825,17 @@
   }
 
   function getStudentVocabAssignments(student) {
+    if (IS_TEACHER_PREVIEW) {
+      const selCls = String(previewSandbox.selectedClass || '__all__').trim();
+      const selLower = selCls.toLowerCase();
+      return (state.assignments || []).filter(function (asg) {
+        if (String(asg.require_media || '').trim().toLowerCase() !== 'vocab') return false;
+        const clsLower = String(asg.class_name || '').trim().toLowerCase();
+        if (!clsLower || clsLower === 'unassigned') return false;
+        if (selCls === '__all__' || clsLower === 'all') return true;
+        return clsLower === selLower;
+      });
+    }
     const activeList = (state.assignments || []).filter(function (asg) {
       if (String(asg.require_media || '').trim().toLowerCase() !== 'vocab') return false;
       const clsLower = String(asg.class_name || '').trim().toLowerCase();
@@ -2244,6 +2387,29 @@
         };
 
         const runSubmit = async function () {
+          if (IS_TEACHER_PREVIEW) {
+            previewSandbox.homeworkSubmissions.push(submissionRecord);
+            ui.pendingMedia = null;
+            ui.resubmitExpandedAsgId = null;
+            ui.dismissedAutoResubmitAsgId = null;
+            ui.pendingRestoreAssignmentId = null;
+            ui.selectedAttemptSubId = submissionRecord.submission_id;
+            if (activeAsg && (ui.selectedHomeworkSession === 'auto' || ui.selectedHomeworkSession === 'todo')) {
+              ui.selectedHomeworkSession = getAssignmentSessionTag(activeAsg);
+            }
+            if (noteArea) noteArea.value = '';
+            if (fileInput) fileInput.value = '';
+            if (imageInput) imageInput.value = '';
+            renderPendingMediaPreview();
+            if (recStatusText) {
+              recStatusText.textContent = 'Mô phỏng nộp BVN Lần ' + submissionRecord.attempt_number + ' lúc ' + timestamp + ' (Xem trước)';
+            }
+            renderStudentHeaderAndStats();
+            renderHomeworkSection();
+            showToast('Chế độ xem trước: Đã mô phỏng nộp BVN Lần ' + submissionRecord.attempt_number + ' tại chỗ (không gửi lên máy chủ).');
+            return;
+          }
+
           const runSync = async function () {
             const postPayload = {
               action: 'submitHomework',
@@ -2554,6 +2720,13 @@
               };
 
               const runSaveExitTicket = async function () {
+                if (IS_TEACHER_PREVIEW) {
+                  ui.quizFinished = true;
+                  previewSandbox.exitTicketLogs.unshift(logRecord);
+                  showToast('Chế độ xem trước: Mô phỏng hoàn thành bài kiểm tra nhanh (' + logRecord.score + '/' + totalQ + ' — không lưu lên máy chủ).');
+                  renderExitTicketSection();
+                  return;
+                }
                 const remoteRes = await window.StudySnapStore.syncPostToGas(state, {
                   action: 'submitExitTicket',
                   ticket_id: logRecord.ticket_id,
@@ -2697,8 +2870,59 @@
     const activeStudent = student || getActiveStudent();
     const sClass = activeStudent ? String(activeStudent.class_name || '').trim().toLowerCase() : '';
     const sIdUpper = activeStudent ? String(activeStudent.student_id || '').trim().toUpperCase() : '';
-    const exercises = state.practiceExercises || [];
+    const rawExercises = state.practiceExercises || [];
     const assignments = state.assignments || [];
+
+    if (IS_TEACHER_PREVIEW) {
+      const selCls = String(previewSandbox.selectedClass || '__all__').trim();
+      const selLower = selCls.toLowerCase();
+      const pinnedId = String(previewSandbox.pinnedExerciseId || '').trim();
+      previewSandbox.unsavedDraftExIds = {};
+
+      const mapped = rawExercises.map(function (ex) {
+        if (!ex || !ex.exercise_id) return ex;
+        const draftEx = loadTeacherPreviewDraftExercise(ex.exercise_id);
+        if (draftEx) {
+          previewSandbox.unsavedDraftExIds[ex.exercise_id] = true;
+          return draftEx;
+        }
+        return ex;
+      });
+      if (pinnedId && !mapped.some(function (e) { return e && String(e.exercise_id) === pinnedId; })) {
+        const pinnedDraft = loadTeacherPreviewDraftExercise(pinnedId);
+        if (pinnedDraft) {
+          previewSandbox.unsavedDraftExIds[pinnedId] = true;
+          mapped.push(pinnedDraft);
+        }
+      }
+
+      const visiblePreview = mapped.filter(function (ex) {
+        if (!ex || !ex.exercise_id) return false;
+        const exId = String(ex.exercise_id).trim();
+        if (selCls === '__all__') return true;
+        if (pinnedId && exId === pinnedId) return true;
+        const deliveries = assignments.filter(function (a) {
+          return a.require_media === 'practice' && String(a.exercise_id || '').trim() === exId;
+        });
+        return deliveries.some(function (d) {
+          const clsLower = String(d.class_name || '').trim().toLowerCase();
+          if (!clsLower || clsLower === 'unassigned') return false;
+          if (clsLower === 'all') return true;
+          return clsLower === selLower;
+        });
+      });
+
+      return visiblePreview.sort(function (a, b) {
+        const wA = getStudentPracticeSortWeight(a);
+        const wB = getStudentPracticeSortWeight(b);
+        if (wA.levelOrder !== wB.levelOrder) return wA.levelOrder - wB.levelOrder;
+        if (wA.trackRank !== wB.trackRank) return wA.trackRank - wB.trackRank;
+        if (wA.num !== wB.num) return wA.num - wB.num;
+        return wA.title.localeCompare(wB.title, 'vi', { numeric: true, sensitivity: 'base' });
+      });
+    }
+
+    const exercises = rawExercises;
     const practiceSubs = Array.isArray(state.practiceSubmissions) ? state.practiceSubmissions : [];
 
     const visible = exercises.filter(function (ex) {
@@ -2743,6 +2967,13 @@
     const activeStudent = student || getActiveStudent();
     const sClass = activeStudent ? String(activeStudent.class_name || '').trim().toLowerCase() : '';
     const exId = String(ex.exercise_id || '').trim();
+    if (IS_TEACHER_PREVIEW && previewSandbox.selectedClass === '__all__') {
+      return (state.assignments || []).some(function (a) {
+        if (a.require_media !== 'practice' || String(a.exercise_id || '').trim() !== exId) return false;
+        const clsLower = String(a.class_name || '').trim().toLowerCase();
+        return Boolean(clsLower && clsLower !== 'unassigned');
+      });
+    }
     return (state.assignments || []).some(function (a) {
       if (a.require_media !== 'practice' || String(a.exercise_id || '').trim() !== exId) return false;
       const clsLower = String(a.class_name || '').trim().toLowerCase();
@@ -2761,8 +2992,13 @@
   }
 
   function findStudentPracticeSubmission(exerciseId) {
-    const student = getActiveStudent();
     const targetExId = String(exerciseId || '').trim();
+    if (IS_TEACHER_PREVIEW) {
+      return previewSandbox.practiceSubmissions.find(function (sub) {
+        return String((sub && sub.exercise_id) || '').trim() === targetExId;
+      }) || null;
+    }
+    const student = getActiveStudent();
     const targetStuId = String((student && student.student_id) || '').trim().toUpperCase();
     return (state.practiceSubmissions || []).find(function (sub) {
       return (
@@ -2801,28 +3037,30 @@
 
     if (Object.keys(ui.practiceAnswers).length > 0) return;
 
-    try {
-      const raw = localStorage.getItem(getPracticeDraftKey(exId));
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.answers) {
-          const hasAnswers = Object.keys(parsed.answers).length > 0;
-          if (!existingSub || parsed.isRetake === true || isRetaking) {
-            ui.practiceAnswers = parsed.answers;
-            if (existingSub && parsed.isRetake === true) {
-              if (!ui.practiceRetakingMap) ui.practiceRetakingMap = {};
-              ui.practiceRetakingMap[exId] = true;
+    if (!IS_TEACHER_PREVIEW) {
+      try {
+        const raw = localStorage.getItem(getPracticeDraftKey(exId));
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.answers) {
+            const hasAnswers = Object.keys(parsed.answers).length > 0;
+            if (!existingSub || parsed.isRetake === true || isRetaking) {
+              ui.practiceAnswers = parsed.answers;
+              if (existingSub && parsed.isRetake === true) {
+                if (!ui.practiceRetakingMap) ui.practiceRetakingMap = {};
+                ui.practiceRetakingMap[exId] = true;
+              }
+              const draftText = document.getElementById('student-draft-text');
+              if (draftText && parsed.updatedAt && hasAnswers) {
+                draftText.textContent = 'Đã nạp bản nháp (' + parsed.updatedAt + ')';
+              }
+              return;
             }
-            const draftText = document.getElementById('student-draft-text');
-            if (draftText && parsed.updatedAt && hasAnswers) {
-              draftText.textContent = 'Đã nạp bản nháp (' + parsed.updatedAt + ')';
-            }
-            return;
           }
         }
+      } catch (e) {
+        // ignore
       }
-    } catch (e) {
-      // ignore
     }
 
     if (existingSub && !isRetaking) {
@@ -2839,24 +3077,29 @@
     if (!exercise) return;
     const existingSub = findStudentPracticeSubmission(exercise.exercise_id);
     const timeStr = new Date().toLocaleTimeString('vi-VN');
-    try {
-      localStorage.setItem(
-        getPracticeDraftKey(exercise.exercise_id),
-        JSON.stringify({
-          answers: ui.practiceAnswers,
-          updatedAt: timeStr,
-          isRetake: Boolean(existingSub)
-        })
-      );
-    } catch (e) {
-      // ignore
+    if (!IS_TEACHER_PREVIEW) {
+      try {
+        localStorage.setItem(
+          getPracticeDraftKey(exercise.exercise_id),
+          JSON.stringify({
+            answers: ui.practiceAnswers,
+            updatedAt: timeStr,
+            isRetake: Boolean(existingSub)
+          })
+        );
+      } catch (e) {
+        // ignore
+      }
     }
 
     const draftText = document.getElementById('student-draft-text');
     if (draftText) {
-      draftText.textContent = 'Đã tự động lưu nháp lúc ' + timeStr;
+      draftText.textContent = IS_TEACHER_PREVIEW
+        ? ('Đang thử làm (chế độ xem trước • ' + timeStr + ')')
+        : ('Đã tự động lưu nháp lúc ' + timeStr);
     }
     updatePracticeProgressBar(exercise);
+    updateTeacherPreviewNote();
     saveStudentUiPrefs();
     const selEl = document.getElementById('student-practice-exercise-selector');
     if (selEl && selEl.selectedIndex >= 0) {
@@ -3191,7 +3434,7 @@
   }
 
   function hasSavedPracticeDraft(exId) {
-    if (!exId) return false;
+    if (IS_TEACHER_PREVIEW || !exId) return false;
     try {
       const raw = localStorage.getItem(getPracticeDraftKey(exId));
       if (!raw) return false;
@@ -3382,6 +3625,7 @@
     }
 
     updatePracticeProgressBar(exercise);
+    updateTeacherPreviewNote();
 
     // Results Box vs Form view
     const existingSub = findStudentPracticeSubmission(exercise.exercise_id);
@@ -5227,6 +5471,30 @@
         const loading = window.StudySnapLoading;
 
         const runPracticeSubmit = async function () {
+          if (IS_TEACHER_PREVIEW) {
+            const idxPrev = previewSandbox.practiceSubmissions.findIndex(function (s) {
+              return String(s.exercise_id) === String(newSubmission.exercise_id);
+            });
+            if (idxPrev >= 0) {
+              previewSandbox.practiceSubmissions[idxPrev] = newSubmission;
+            } else {
+              previewSandbox.practiceSubmissions.push(newSubmission);
+            }
+            if (ui.practiceRetakingMap) delete ui.practiceRetakingMap[exercise.exercise_id];
+            ui.practiceViewingResult = true;
+            showToast(
+              'Chế độ xem trước: Mô phỏng chấm đạt ' +
+                newSubmission.total_score +
+                '/' +
+                (newSubmission.max_score || exercise.total_score || 35) +
+                ' điểm (không lưu lên máy chủ).'
+            );
+            renderStudentHeaderAndStats();
+            renderPracticeSection();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            return;
+          }
+
           const doSubmit = async function () {
             return await window.StudySnapStore.submitPracticeExercise(state, newSubmission);
           };
@@ -5285,7 +5553,8 @@
   }
 
   function findVocabSubmissionForTask(assignmentId, studentId) {
-    return (state.submissions || []).find(function (s) {
+    const sourceList = IS_TEACHER_PREVIEW ? previewSandbox.vocabCompletions : (state.submissions || []);
+    return sourceList.find(function (s) {
       return String(s.assignment_id) === String(assignmentId) && String(s.student_id) === String(studentId);
     });
   }
@@ -5332,6 +5601,27 @@
     const mediaDur = String(eventInfo.media_duration || '');
     const noteStr = String(eventInfo.student_note || ('Luyện từ vựng: ' + sourceLabel));
 
+    if (IS_TEACHER_PREVIEW) {
+      previewSandbox.vocabPracticeCount += 1;
+      previewSandbox.vocabBySource[sourceKey] = (previewSandbox.vocabBySource[sourceKey] || 0) + 1;
+      const previewTasks = getStudentVocabAssignments(student).filter(function (t) {
+        return String(t.lesson_id || '') === sourceKey;
+      });
+      for (let i = 0; i < previewTasks.length; i++) {
+        await submitStudentVocabTaskProgress(previewTasks[i], {
+          score: payloadScore,
+          media_duration: mediaDur,
+          student_note: noteStr
+        });
+      }
+      renderStudentHeaderAndStats();
+      renderStudentAssignedVocabTasks();
+      if (window.StudySnapVocabSuite && typeof window.StudySnapVocabSuite.render === 'function') {
+        window.StudySnapVocabSuite.render(false);
+      }
+      return;
+    }
+
     if (typeof window.StudySnapStore.recordVocabSourcePractice === 'function') {
       await window.StudySnapStore.recordVocabSourcePractice(state, {
         student_id: student.student_id,
@@ -5374,6 +5664,27 @@
     const durStr = options.media_duration || (stats.masteredCount + '/' + Math.max(1, stats.total) + ' từ');
     const noteStr = options.student_note || ('Đã ôn từ vựng (' + (task.lesson_tag || task.lesson_id) + ') • Thuộc ' + stats.masteredCount + '/' + stats.total + ' từ');
 
+    if (IS_TEACHER_PREVIEW) {
+      const existingPreviewIdx = previewSandbox.vocabCompletions.findIndex(function (s) {
+        return String(s.assignment_id) === String(task.assignment_id);
+      });
+      const rec = {
+        submission_id: 'PREVIEW_VOCAB_' + Date.now(),
+        assignment_id: task.assignment_id,
+        student_id: student.student_id,
+        score: scoreStr,
+        media_duration: durStr,
+        student_note: noteStr,
+        status: 'graded'
+      };
+      if (existingPreviewIdx >= 0) previewSandbox.vocabCompletions[existingPreviewIdx] = rec;
+      else previewSandbox.vocabCompletions.push(rec);
+      previewSandbox.vocabByAssignment[task.assignment_id] = (previewSandbox.vocabByAssignment[task.assignment_id] || 0) + 1;
+      renderStudentHeaderAndStats();
+      renderStudentAssignedVocabTasks();
+      return;
+    }
+
     const runSync = async function () {
       await window.StudySnapStore.submitVocabCompletion(state, {
         assignment_id: task.assignment_id,
@@ -5400,9 +5711,13 @@
     const student = getActiveStudent();
     const tasks = getStudentVocabAssignments(student);
     const tabBtn = document.querySelector('[data-student-tab="vocabulary"]');
-    const vocabPracticeStats = window.StudySnapStore && typeof window.StudySnapStore.getStudentVocabPracticeStats === 'function'
-      ? window.StudySnapStore.getStudentVocabPracticeStats(state, student.student_id)
-      : { byAssignment: {} };
+    const vocabPracticeStats = IS_TEACHER_PREVIEW
+      ? { byAssignment: previewSandbox.vocabByAssignment }
+      : (
+          window.StudySnapStore && typeof window.StudySnapStore.getStudentVocabPracticeStats === 'function'
+            ? window.StudySnapStore.getStudentVocabPracticeStats(state, student.student_id)
+            : { byAssignment: {} }
+        );
 
     let pendingCount = 0;
     tasks.forEach(function (t) {
@@ -5488,6 +5803,13 @@
       getVocabularyItems: function () { return state.vocabulary || []; },
       getMasteredIds: function () { return ui.masteredIds || []; },
       getPracticeCounts: function () {
+        if (IS_TEACHER_PREVIEW) {
+          return {
+            totalCount: previewSandbox.vocabPracticeCount,
+            bySource: previewSandbox.vocabBySource,
+            byAssignment: previewSandbox.vocabByAssignment
+          };
+        }
         if (window.StudySnapStore && typeof window.StudySnapStore.getStudentVocabPracticeStats === 'function') {
           return window.StudySnapStore.getStudentVocabPracticeStats(state, getActiveStudent().student_id);
         }
@@ -5614,12 +5936,19 @@
 
     const btnLogout = document.getElementById('btn-student-logout');
     if (btnLogout) {
-      btnLogout.addEventListener('click', function () {
-        window.StudySnapAuth.logout();
-      });
+      if (IS_TEACHER_PREVIEW) {
+        btnLogout.style.display = 'none';
+      } else {
+        btnLogout.addEventListener('click', function () {
+          window.StudySnapAuth.logout();
+        });
+      }
     }
 
     const btnOpenChangePwd = document.getElementById('btn-student-change-password');
+    if (btnOpenChangePwd && IS_TEACHER_PREVIEW) {
+      btnOpenChangePwd.style.display = 'none';
+    }
     const modalStudentPwd = document.getElementById('modal-student-change-password');
     const btnCloseStudentPwd = document.getElementById('btn-close-student-pwd-modal');
     const btnCancelStudentPwd = document.getElementById('btn-cancel-student-pwd-modal');
@@ -5664,6 +5993,10 @@
     if (formStudentPwd) {
       formStudentPwd.addEventListener('submit', async function (ev) {
         ev.preventDefault();
+        if (IS_TEACHER_PREVIEW) {
+          showToast('Chức năng đổi mật khẩu học sinh bị khóa trong chế độ xem trước của Giáo viên.');
+          return;
+        }
         const curPwd = String((document.getElementById('student-current-password') || {}).value || '').trim();
         const newPwd = String((document.getElementById('student-new-password') || {}).value || '').trim();
         const confirmPwd = String((document.getElementById('student-confirm-password') || {}).value || '').trim();
@@ -5699,12 +6032,161 @@
     }
   }
 
+  function updateTeacherPreviewNote() {
+    if (!IS_TEACHER_PREVIEW) return;
+    const noteEl = document.getElementById('teacher-preview-note');
+    if (!noteEl) return;
+    const activeEx = ui.activeTab === 'practice' ? getActiveExercise() : null;
+    const selCls = previewSandbox.selectedClass || '__all__';
+    if (activeEx && previewSandbox.unsavedDraftExIds[activeEx.exercise_id]) {
+      noteEl.textContent = 'Đang xem bản nháp vừa chỉnh sửa (chưa bấm Lưu bài tập) • Mọi thao tác làm bài chỉ mô phỏng tại chỗ.';
+      noteEl.classList.add('is-warning');
+      return;
+    }
+    if (activeEx && selCls !== '__all__' && !isPracticeExerciseActivelyAssignedToStudent(activeEx)) {
+      noteEl.textContent = 'Lưu ý: Đề này hiện CHƯA giao cho "' + selCls + '" (học sinh thật chưa thấy) — đang hiện riêng cho Giáo viên xem trước.';
+      noteEl.classList.add('is-warning');
+      return;
+    }
+    if (activeEx && selCls === '__all__' && !isPracticeExerciseActivelyAssignedToStudent(activeEx)) {
+      noteEl.textContent = 'Đề này hiện chưa giao cho lớp nào • Bạn có thể thử làm & kiểm tra giao diện trước khi bấm Giao bài cho lớp.';
+      noteEl.classList.remove('is-warning');
+      return;
+    }
+    noteEl.textContent = 'Kiểm tra giao diện & thử làm bài trực tiếp — kết quả chỉ mô phỏng tại chỗ, không lưu vào dữ liệu thật của lớp.';
+    noteEl.classList.remove('is-warning');
+  }
+
+  function renderTeacherPreviewBar() {
+    const bar = document.getElementById('teacher-preview-bar');
+    if (!bar) return;
+    if (!IS_TEACHER_PREVIEW) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+
+    const sel = document.getElementById('teacher-preview-class-select');
+    if (sel) {
+      const classes = getAvailablePreviewClasses();
+      const currentVal = previewSandbox.selectedClass || '__all__';
+      const opts = ['<option value="__all__">Tất cả bài trong kho (kể cả chưa giao)</option>'];
+      classes.forEach(function (clsName) {
+        opts.push('<option value="' + escapeHtml(clsName) + '">' + escapeHtml(clsName) + '</option>');
+      });
+      if (
+        currentVal !== '__all__' &&
+        !classes.some(function (c) { return c.toLowerCase() === currentVal.toLowerCase(); })
+      ) {
+        opts.push('<option value="' + escapeHtml(currentVal) + '">' + escapeHtml(currentVal) + '</option>');
+      }
+      sel.innerHTML = opts.join('');
+      const matchedOpt = Array.from(sel.options).find(function (o) {
+        return String(o.value).toLowerCase() === String(currentVal).toLowerCase();
+      });
+      sel.value = matchedOpt ? matchedOpt.value : '__all__';
+      previewSandbox.selectedClass = sel.value;
+
+      if (sel.dataset.boundPreviewChange !== '1') {
+        sel.dataset.boundPreviewChange = '1';
+        sel.addEventListener('change', function () {
+          previewSandbox.selectedClass = sel.value || '__all__';
+          previewSandbox.pinnedExerciseId = '';
+          previewSandbox.pinnedAssignmentId = '';
+          ui.practiceAnswers = {};
+          ui.practiceViewingResult = false;
+          ui.loadedPracticeExerciseId = null;
+          ui.selectedHomeworkSession = 'auto';
+          renderAll();
+          showToast(
+            previewSandbox.selectedClass === '__all__'
+              ? 'Đang xem trước toàn bộ bài trong kho đề.'
+              : ('Đang xem giao diện như học sinh thuộc "' + previewSandbox.selectedClass + '".')
+          );
+        });
+      }
+    }
+
+    const btnReset = document.getElementById('btn-reset-teacher-preview');
+    if (btnReset && btnReset.dataset.boundPreviewReset !== '1') {
+      btnReset.dataset.boundPreviewReset = '1';
+      btnReset.addEventListener('click', function () {
+        previewSandbox.practiceSubmissions = [];
+        previewSandbox.homeworkSubmissions = [];
+        previewSandbox.vocabCompletions = [];
+        previewSandbox.vocabPracticeCount = 0;
+        previewSandbox.vocabBySource = {};
+        previewSandbox.vocabByAssignment = {};
+        previewSandbox.exitTicketLogs = [];
+        ui.practiceAnswers = {};
+        ui.practiceViewingResult = false;
+        ui.practiceRetakingMap = {};
+        ui.loadedPracticeExerciseId = null;
+        ui.pendingMedia = null;
+        renderPendingMediaPreview();
+        renderAll();
+        showToast('Đã làm mới toàn bộ bài thử làm trong chế độ xem trước.');
+      });
+    }
+
+    const btnExit = document.getElementById('btn-exit-teacher-preview');
+    if (btnExit && btnExit.dataset.boundPreviewExit !== '1') {
+      btnExit.dataset.boundPreviewExit = '1';
+      btnExit.addEventListener('click', function () {
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.focus();
+            window.close();
+            setTimeout(function () {
+              window.location.href = 'teacher.html';
+            }, 120);
+            return;
+          }
+        } catch (e) {
+          // fallback below
+        }
+        window.location.href = 'teacher.html';
+      });
+    }
+
+    updateTeacherPreviewNote();
+  }
+
+  function applyTeacherPreviewInitialTargets() {
+    if (!IS_TEACHER_PREVIEW) return;
+    if (previewSandbox.pinnedExerciseId) {
+      const visibleEx = getVisiblePracticeExercises();
+      if (visibleEx.some(function (e) { return e && e.exercise_id === previewSandbox.pinnedExerciseId; })) {
+        ui.selectedExerciseId = previewSandbox.pinnedExerciseId;
+      }
+    }
+    if (previewSandbox.pinnedAssignmentId) {
+      const visibleAsg = getStudentAssignments();
+      const targetAsg = visibleAsg.find(function (a) {
+        return a && String(a.assignment_id) === String(previewSandbox.pinnedAssignmentId);
+      });
+      if (targetAsg) {
+        ui.selectedAssignmentId = targetAsg.assignment_id;
+        ui.pendingRestoreAssignmentId = targetAsg.assignment_id;
+        ui.selectedHomeworkSession = getAssignmentSessionTag(targetAsg);
+      }
+    }
+    if (previewSandbox.pinnedLessonId && ui.activeTab === 'vocabulary') {
+      ensureStudentVocabSuiteConfigured();
+      if (window.StudySnapVocabSuite && typeof window.StudySnapVocabSuite.selectSource === 'function') {
+        window.StudySnapVocabSuite.selectSource(previewSandbox.pinnedLessonId);
+      }
+    }
+  }
+
   function renderAll() {
+    renderTeacherPreviewBar();
     renderStudentHeaderAndStats();
     renderHomeworkSection();
     renderPracticeSection();
     renderExitTicketSection();
     renderVocabularySection();
+    updateTeacherPreviewNote();
   }
 
   document.addEventListener('DOMContentLoaded', function () {
@@ -5721,12 +6203,13 @@
       ui.hasCompletedInitialRemoteBootstrap = true;
     }
 
+    applyTeacherPreviewInitialTargets();
     switchTab(ui.activeTab, { skipSave: true, skipRender: true });
     renderAll();
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('beforeunload', function (ev) {
-        if (ui.pendingMedia && (ui.pendingMedia.media_url || (ui.pendingMedia.images && ui.pendingMedia.images.length))) {
+        if (!IS_TEACHER_PREVIEW && ui.pendingMedia && (ui.pendingMedia.media_url || (ui.pendingMedia.images && ui.pendingMedia.images.length))) {
           ev.preventDefault();
           ev.returnValue = '';
         }
@@ -5753,10 +6236,12 @@
             return;
           }
         }
+        applyTeacherPreviewInitialTargets();
         switchTab(ui.activeTab, { skipSave: true, skipRender: true });
         renderAll();
       }, function () {
         ui.hasCompletedInitialRemoteBootstrap = true;
+        applyTeacherPreviewInitialTargets();
         switchTab(ui.activeTab, { skipSave: true, skipRender: true });
         renderAll();
       });

@@ -29,6 +29,15 @@ window.StudySnapAuth = (function () {
     }
   }
 
+  function isTeacherStudentPreviewRequested() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('preview') === 'student';
+    } catch (e) {
+      return false;
+    }
+  }
+
   function sanitizeUserObject(userObj) {
     if (!userObj || typeof userObj !== 'object') return null;
     const clean = Object.assign({}, userObj);
@@ -480,6 +489,13 @@ window.StudySnapAuth = (function () {
     }
 
     if (user.role !== requiredRole) {
+      if (requiredRole === 'student' && user.role === 'teacher' && isTeacherStudentPreviewRequested()) {
+        attachPortalSessionGuard('teacher');
+        return Object.assign({}, user, {
+          isTeacherPreview: true,
+          previewTeacherName: user.full_name || user.username || 'Giáo viên'
+        });
+      }
       window.location.replace(getPortalUrl(user.role) || 'index.html');
       return null;
     }
@@ -494,6 +510,7 @@ window.StudySnapAuth = (function () {
     getPortalUrl: getPortalUrl,
     isHttpRuntime: isHttpRuntime,
     isPreviewAllowed: isPreviewAllowed,
+    isTeacherStudentPreviewRequested: isTeacherStudentPreviewRequested,
     authenticate: authenticate,
     revalidateActiveSession: revalidateActiveSession,
     syncSessionFromServer: syncSessionFromServer,

@@ -10075,6 +10075,140 @@
       });
     }
 
+    function openTeacherStudentPreview(opts) {
+      const options = opts || {};
+      let targetTab = options.tab || '';
+      if (!targetTab) {
+        if (ui.activeTab === 'grading') targetTab = 'homework';
+        else if (ui.activeTab === 'content') targetTab = 'vocabulary';
+        else targetTab = 'practice';
+      }
+
+      const params = new URLSearchParams();
+      params.set('preview', 'student');
+      params.set('tab', targetTab);
+
+      let chosenClass = String(options.className || '').trim();
+
+      if (targetTab === 'practice') {
+        const ex = options.exercise || getActivePracticeExercise();
+        if (ex && ex.exercise_id) {
+          if (ui.activeTab === 'practice' && ui.practiceCurrentView === 'builder') {
+            collectExerciseFromDom();
+          }
+          const isDirty = isPracticeExerciseDirty(ex.exercise_id);
+          try {
+            const draftKey = 'studysnap_teacher_preview_draft_' + ex.exercise_id;
+            if (isDirty) {
+              localStorage.setItem(
+                draftKey,
+                JSON.stringify({
+                  savedAt: Date.now(),
+                  isUnsaved: true,
+                  exercise: JSON.parse(JSON.stringify(ex))
+                })
+              );
+            } else {
+              localStorage.removeItem(draftKey);
+            }
+          } catch (e) {
+            // ignore storage errors
+          }
+          params.set('ex', ex.exercise_id);
+
+          if (!chosenClass) {
+            const filterCls = String(ui.practiceClassFilter || '').trim();
+            if (filterCls && filterCls !== 'all' && filterCls !== 'unassigned' && filterCls !== 'assigned') {
+              chosenClass = filterCls;
+            } else {
+              const deliveries = getExerciseDeliveries(ex.exercise_id).active;
+              const specificDelivery = deliveries.find(function (d) {
+                const c = String(d && d.class_name || '').trim();
+                return c && c.toLowerCase() !== 'all' && c.toLowerCase() !== 'unassigned';
+              });
+              if (specificDelivery) {
+                chosenClass = String(specificDelivery.class_name).trim();
+              } else {
+                chosenClass = '__all__';
+              }
+            }
+          }
+        }
+      } else if (targetTab === 'homework') {
+        const asgId = String(options.assignmentId || ui.gradingAssignmentId || '').trim();
+        if (asgId) params.set('asg', asgId);
+        if (!chosenClass) {
+          const selCls = String(ui.selectedClass || '').trim();
+          if (selCls && selCls.toLowerCase() !== 'all') {
+            chosenClass = selCls;
+          } else if (asgId) {
+            const foundAsg = (state.assignments || []).find(function (a) {
+              return String(a.assignment_id) === asgId;
+            });
+            const aCls = foundAsg ? String(foundAsg.class_name || '').trim() : '';
+            chosenClass = (aCls && aCls.toLowerCase() !== 'all' && aCls.toLowerCase() !== 'unassigned') ? aCls : '__all__';
+          }
+        }
+      } else if (targetTab === 'vocabulary') {
+        const activeLesson = String(
+          options.lessonId ||
+          (window.StudySnapVocabSuite && typeof window.StudySnapVocabSuite.getActiveSource === 'function'
+            ? window.StudySnapVocabSuite.getActiveSource()
+            : '') ||
+          ui.selectedLesson ||
+          ''
+        ).trim();
+        if (activeLesson) params.set('lesson', activeLesson);
+        if (!chosenClass) {
+          const selCls = String(ui.selectedClass || '').trim();
+          chosenClass = (selCls && selCls.toLowerCase() !== 'all') ? selCls : '__all__';
+        }
+      }
+
+      if (chosenClass) {
+        params.set('class', chosenClass);
+      }
+
+      const previewUrl = 'student.html?' + params.toString();
+      const win = window.open(previewUrl, '_blank');
+      if (!win) {
+        window.location.href = previewUrl;
+      }
+    }
+
+    const btnHeaderPreviewStudent = document.getElementById('btn-teacher-preview-student');
+    if (btnHeaderPreviewStudent) {
+      btnHeaderPreviewStudent.addEventListener('click', function () {
+        openTeacherStudentPreview({});
+      });
+    }
+
+    const btnPreviewPracticeAsStudent = document.getElementById('btn-preview-practice-as-student');
+    if (btnPreviewPracticeAsStudent) {
+      btnPreviewPracticeAsStudent.addEventListener('click', function () {
+        const ex = getActivePracticeExercise();
+        if (!ex) {
+          showToast('Vui lòng chọn hoặc tạo một bài tập trước khi xem thử!');
+          return;
+        }
+        openTeacherStudentPreview({ tab: 'practice', exercise: ex });
+      });
+    }
+
+    const btnPreviewBvnAsStudent = document.getElementById('btn-preview-bvn-as-student');
+    if (btnPreviewBvnAsStudent) {
+      btnPreviewBvnAsStudent.addEventListener('click', function () {
+        openTeacherStudentPreview({ tab: 'homework', assignmentId: ui.gradingAssignmentId });
+      });
+    }
+
+    const btnPreviewVocabAsStudent = document.getElementById('btn-preview-vocab-as-student');
+    if (btnPreviewVocabAsStudent) {
+      btnPreviewVocabAsStudent.addEventListener('click', function () {
+        openTeacherStudentPreview({ tab: 'vocabulary' });
+      });
+    }
+
     const btnCloseAssignModal = document.getElementById('btn-close-assign-modal');
     if (btnCloseAssignModal) btnCloseAssignModal.addEventListener('click', closeAssignPracticeModal);
 
